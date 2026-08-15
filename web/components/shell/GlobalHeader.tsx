@@ -9,6 +9,7 @@ import type { Run } from "@/lib/store";
 interface GlobalHeaderProps {
   onToggleCommandPalette?: () => void;
   onToggleSidebar?: () => void;
+  sidebarExpanded?: boolean;
   currentRun?: Run | null;
   connectionStatus?: "connected" | "connecting" | "reconnecting" | "offline" | "error";
 }
@@ -36,6 +37,7 @@ function connectionDotClass(status: NonNullable<GlobalHeaderProps["connectionSta
 export function GlobalHeader({
   onToggleCommandPalette,
   onToggleSidebar,
+  sidebarExpanded,
   currentRun,
   connectionStatus = "connected",
 }: GlobalHeaderProps) {
@@ -78,6 +80,8 @@ export function GlobalHeader({
             onClick={onToggleSidebar}
             className="p-1.5 hover:bg-accent rounded text-sm"
             aria-label="Toggle sidebar"
+            aria-controls="app-sidebar"
+            aria-expanded={sidebarExpanded ?? true}
           >
             ☰
           </button>

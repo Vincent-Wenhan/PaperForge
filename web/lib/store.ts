@@ -170,6 +170,7 @@ interface AppState {
   updateRunStatus: (status: string) => void;
   setActiveTab: (tab: "preview" | "files" | "artifacts" | "console" | "verification") => void;
   toggleSidebar: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   setIsRunning: (running: boolean) => void;
   addAttachment: (attachment: Attachment) => void;
   removeAttachment: (id: string) => void;
@@ -403,6 +404,7 @@ export const useAppStore = create<AppState>((set) => ({
     set((s) => (s.currentRun ? { currentRun: { ...s.currentRun, status } } : {})),
   setActiveTab: (tab) => set({ activeTab: tab }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   setIsRunning: (running) => set({ isRunning: running }),
   addAttachment: (attachment) =>
     set((s) => ({ attachments: [...s.attachments, attachment] })),

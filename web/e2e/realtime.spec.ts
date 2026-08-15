@@ -66,13 +66,22 @@ test("reply survives a reload with identical content", async ({ page, request })
     timeout: 15_000,
   });
 
-  const before = await page.getByText(/stream-test-response/).allTextContents();
-
-  await page.reload();
-  await expect(page.getByText(/stream-test-response/)).toBeVisible({
+  // The streaming caret renders as a clipped "for:" prefix. Assert on the
+  // stable completed content, reached when the reply's status flips to done.
+  await expect(page.getByTestId("task-status").first()).toHaveText("Completed", {
     timeout: 15_000,
   });
-  const after = await page.getByText(/stream-test-response/).allTextContents();
+  const before = await page
+    .getByText(/stream-test-response for: stream-test/)
+    .allTextContents();
+
+  await page.reload();
+  await expect(page.getByTestId("task-status").first()).toHaveText("Completed", {
+    timeout: 15_000,
+  });
+  const after = await page
+    .getByText(/stream-test-response for: stream-test/)
+    .allTextContents();
 
   // Refresh must not duplicate the reply (doc 5.13: turn/message parity).
   expect(before.length).toBeGreaterThan(0);

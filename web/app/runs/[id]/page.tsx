@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
+import { useIsMobile } from "@/lib/useMediaQuery";
 import { useRunSession } from "@/lib/useRunSession";
 import { Sidebar } from "@/components/Sidebar";
 import { GlobalHeader } from "@/components/shell/GlobalHeader";
@@ -20,13 +21,15 @@ export default function RunWorkspacePage() {
   const [library, setLibrary] = useState<any[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const session = useRunSession(params.id);
   const currentRun = useAppStore((s) => s.currentRun);
   const currentRunId = useAppStore((s) => s.currentRun?.id);
   const workbenchMode = useAppStore((s) => s.workbenchMode);
   const connection = useAppStore((s) => s.connection);
   const isRunning = useAppStore((s) => s.isRunning);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     Promise.all([api.listRuns(), api.listLibrary()])
@@ -66,6 +69,15 @@ export default function RunWorkspacePage() {
     if (isRunning) setMobileSidebarOpen(false);
   }, [isRunning]);
 
+  useEffect(() => {
+    if (!mobileSidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileSidebarOpen]);
+
   const handleNewRun = async () => {
     const run = await api.createRun("New Run");
     setRuns((prev) => [run, ...prev]);
@@ -87,18 +99,32 @@ export default function RunWorkspacePage() {
     });
   };
 
+  const selectRun = (runId: string) => {
+    router.push(`/runs/${runId}`);
+    setMobileSidebarOpen(false);
+  };
+
+  const toggleSidebar = () => {
+    if (isMobile) {
+      setMobileSidebarOpen((v) => !v);
+    } else {
+      setSidebarCollapsed(!sidebarCollapsed);
+    }
+  };
+
   const sidebar = (
     <Sidebar
       runs={runs}
       library={library}
       onNewRun={handleNewRun}
-      onSelectRun={handleSelectRun}
+      onSelectRun={selectRun}
       currentRunId={currentRunId}
-      collapsed={sidebarCollapsed}
-      onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+      collapsed={!isMobile && sidebarCollapsed}
+      onToggleCollapse={toggleSidebar}
       onCloseMobile={() => setMobileSidebarOpen(false)}
       onOpenPaper={(paperId) => router.push(`/library/${paperId}`)}
       onAttachPaper={attachPaper}
+      open={isMobile && mobileSidebarOpen}
     />
   );
 
@@ -138,7 +164,8 @@ export default function RunWorkspacePage() {
       <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-background text-foreground">
         <GlobalHeader
           onToggleCommandPalette={() => setPaletteOpen(true)}
-          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onToggleSidebar={toggleSidebar}
+          sidebarExpanded={!sidebarCollapsed}
           currentRun={currentRun}
           connectionStatus={session.error ? "error" : connection}
         />
@@ -160,14 +187,6 @@ export default function RunWorkspacePage() {
           workbench={<WorkbenchPane />}
         />
       </div>
-
-      {mobileSidebarOpen && (
-        <button
-          className="fixed inset-0 z-40 bg-black/40"
-          onClick={() => setMobileSidebarOpen(false)}
-          aria-label="Close sidebar"
-        />
-      )}
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </>

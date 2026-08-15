@@ -20,6 +20,7 @@ interface SidebarProps {
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   onCloseMobile?: () => void;
+  open?: boolean;
 }
 
 type RunGroupKey = "pinned" | "today" | "yesterday" | "week" | "older";
@@ -64,6 +65,7 @@ export function Sidebar({
   collapsed = false,
   onToggleCollapse,
   onCloseMobile,
+  open,
 }: SidebarProps) {
   const isMobile = useIsMobile();
   const [query, setQuery] = useState("");
@@ -340,22 +342,27 @@ export function Sidebar({
     return (
       <>
         <aside
-          className="mobile-sidebar open w-64 border-r border-border bg-muted/30 flex flex-col"
+          id="app-sidebar"
+          className={`mobile-sidebar w-64 border-r border-border bg-muted/30 flex flex-col ${open ? "open" : ""}`}
           aria-label="Navigation"
+          aria-hidden={!open}
         >
           {sidebarContent}
         </aside>
-        <div
-          className="mobile-backdrop"
-          onClick={onCloseMobile}
-          aria-hidden="true"
-        />
+        {open && (
+          <div
+            className="mobile-backdrop"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+        )}
       </>
     );
   }
 
   return (
     <aside
+      id="app-sidebar"
       className="w-64 border-r border-border bg-muted/30 flex flex-col"
       aria-label="Run navigation"
     >
