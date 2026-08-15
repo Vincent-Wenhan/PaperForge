@@ -40,7 +40,7 @@ describe("RunRow context menu", () => {
   it("renders run title and status", () => {
     renderRow();
     expect(screen.getByText("My Run")).toBeInTheDocument();
-    expect(screen.getByText(/active · init/)).toBeInTheDocument();
+    expect(screen.getByText(/Working/)).toBeInTheDocument();
   });
 
   it("clicking the row triggers onSelect", () => {

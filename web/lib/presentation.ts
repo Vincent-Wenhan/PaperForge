@@ -4,6 +4,7 @@
 const TASK_STATUS_LABEL: Record<string, string> = {
   queued: "Preparing",
   running: "Working",
+  active: "Working",
   waiting_approval: "Needs attention",
   waiting_tool: "Needs attention",
   waiting_input: "Needs attention",
@@ -13,8 +14,8 @@ const TASK_STATUS_LABEL: Record<string, string> = {
 };
 
 const RUN_STATUS_LABEL: Record<string, string> = {
-  active: "Active",
-  running: "Running",
+  active: "Working",
+  running: "Working",
   completed: "Completed",
   failed: "Failed",
   error: "Error",

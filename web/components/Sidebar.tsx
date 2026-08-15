@@ -6,6 +6,7 @@ import { useIsMobile } from "@/lib/useMediaQuery";
 import type { ApiPaper } from "@/lib/api/types";
 import type { Run } from "@/lib/store";
 import { useToast } from "@/lib/toast";
+import { runStatusLabel } from "@/lib/presentation";
 
 interface SidebarProps {
   runs: Run[];
@@ -437,7 +438,7 @@ export function RunRow({
           {run.title}
         </div>
         <div className="text-xs text-muted-foreground">
-          {run.status} · {run.phase || "init"}
+          {runStatusLabel(run.status)}
         </div>
       </button>
       <button

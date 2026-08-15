@@ -26,9 +26,9 @@ describe("presentation mapper", () => {
   });
 
   it("maps run statuses and passes through unknown labels", () => {
-    expect(runStatusLabel("running")).toBe("Running");
+    expect(runStatusLabel("running")).toBe("Working");
+    expect(runStatusLabel("active")).toBe("Working");
     expect(runStatusLabel("completed")).toBe("Completed");
-    expect(runStatusLabel("active")).toBe("Active");
     expect(runStatusLabel("custom_status")).toBe("custom_status");
   });
 });
