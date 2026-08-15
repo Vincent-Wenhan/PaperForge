@@ -1,31 +1,28 @@
 "use client";
 
 import { useState } from "react";
-import type { AgentStep, Approval, Message } from "@/lib/store";
-import type { ToolActivity } from "@/lib/project-tools";
+import type { ActivityItem } from "@/lib/project-turns";
 
 // Central presentation map: raw tool names are never shown to the user in the
 // normal view (doc 7.3). Expand for raw args/result.
-export const TOOL_PRESENTATION: Record<string, { title: string; category: string }> = {
-  parse_paper: { title: "Parse paper", category: "research" },
-  compose_capabilities: { title: "Compose capabilities", category: "planning" },
-  plan_product: { title: "Plan product", category: "planning" },
-  generate_nextjs_app: { title: "Generate app", category: "code" },
-  verify_app: { title: "Verify app", category: "verification" },
-  run_in_sandbox: { title: "Start preview", category: "runtime" },
+const TOOL_PRESENTATION: Record<string, { running: string; completed: string; category: string }> = {
+  parse_paper: { running: "Reading and structuring the paper", completed: "Paper structure extracted", category: "research" },
+  compose_capabilities: { running: "Combining paper capabilities", completed: "Capabilities composed", category: "planning" },
+  plan_product: { running: "Drafting the product plan", completed: "Product plan drafted", category: "planning" },
+  generate_nextjs_app: { running: "Generating the Next.js app", completed: "App generated", category: "code" },
+  verify_app: { running: "Verifying the generated app", completed: "Verification complete", category: "verification" },
+  run_in_sandbox: { running: "Starting the preview sandbox", completed: "Preview ready", category: "runtime" },
 };
 
-function toolTitle(name: string): string {
-  return TOOL_PRESENTATION[name]?.title ?? name;
+function toolTitle(item: ActivityItem, done: boolean): string {
+  const name = item.toolName ?? item.title;
+  const p = TOOL_PRESENTATION[name];
+  if (!p) return name;
+  return done ? p.completed : p.running;
 }
 
-export type ActivityItem =
-  | { type: "tool"; activity: ToolActivity }
-  | { type: "step"; step: AgentStep }
-  | { type: "approval"; approval: Approval };
-
 const STEP_ICON: Record<string, string> = {
-  pending: "○",
+  queued: "○",
   running: "●",
   completed: "✓",
   failed: "✗",
@@ -38,28 +35,32 @@ function statusColor(status: string): string {
   return "text-muted-foreground";
 }
 
-function StepRow({ step }: { step: AgentStep }) {
-  const running = step.status === "running";
+function RowIcon({ status }: { status: ActivityItem["status"] }) {
+  return <span className={statusColor(status)}>{STEP_ICON[status] ?? "○"}</span>;
+}
+
+function StepRow({ item }: { item: ActivityItem }) {
+  const running = item.status === "running";
   return (
     <div className="flex items-start gap-2 text-xs py-0.5">
-      <span className={statusColor(step.status)}>{STEP_ICON[step.status]}</span>
-      <span className="font-medium">{step.title ?? step.kind ?? step.id.slice(0, 12)}</span>
-      {running && step.percent !== undefined && (
-        <span className="text-muted-foreground">{Math.round(step.percent)}%</span>
+      <RowIcon status={item.status} />
+      <span className="font-medium">{item.title}</span>
+      {running && item.metadata?.percent !== undefined && (
+        <span className="text-muted-foreground">{Math.round(Number(item.metadata.percent))}%</span>
       )}
-      {(step.status === "failed" && step.detail) && (
-        <span className="text-destructive truncate">{step.detail}</span>
+      {item.status === "failed" && item.summary && (
+        <span className="text-destructive truncate">{item.summary}</span>
       )}
-      {step.summary && step.status === "completed" && (
-        <span className="text-muted-foreground truncate">{step.summary}</span>
+      {item.summary && item.status === "completed" && (
+        <span className="text-muted-foreground truncate">{item.summary}</span>
       )}
     </div>
   );
 }
 
-function ToolRow({ activity }: { activity: ToolActivity }) {
+function ToolRow({ item }: { item: ActivityItem }) {
   const [expanded, setExpanded] = useState(false);
-  const done = activity.status === "completed";
+  const done = item.status === "completed";
 
   return (
     <div className="border border-border rounded-lg overflow-hidden">
@@ -69,18 +70,14 @@ function ToolRow({ activity }: { activity: ToolActivity }) {
       >
         <span className={"flex items-center gap-2 " + statusColor(done ? "completed" : "running")}>
           <span>{done ? "✓" : "●"}</span>
-          <span className="font-medium">{toolTitle(activity.name)}</span>
+          <span className="font-medium">{toolTitle(item, done)}</span>
         </span>
         <span className="text-muted-foreground">{expanded ? "▲" : "▼"}</span>
       </button>
       {expanded && (
         <div className="p-2 space-y-2">
-          {activity.args !== undefined && (
-            <Details label="Input" value={activity.args} />
-          )}
-          {done && activity.result !== undefined && (
-            <Details label="Output" value={activity.result} />
-          )}
+          {item.args !== undefined && <Details label="Input" value={item.args} />}
+          {done && item.result !== undefined && <Details label="Output" value={item.result} />}
         </div>
       )}
     </div>
@@ -103,11 +100,13 @@ export function ActivityTimeline({ items }: { items: ActivityItem[] }) {
   if (items.length === 0) return null;
   return (
     <div className="my-2 space-y-1.5">
-      {items.map((item, i) => {
-        if (item.type === "tool") return <ToolRow key={item.activity.id + i} activity={item.activity} />;
-        if (item.type === "step") return <StepRow key={item.step.id + i} step={item.step} />;
-        return <StepRow key={item.approval.approval_id + i} step={{ id: item.approval.approval_id, status: "running", title: "Waiting for approval" }} />;
-      })}
+      {items.map((item, i) =>
+        item.type === "tool" ? (
+          <ToolRow key={item.id + i} item={item} />
+        ) : (
+          <StepRow key={item.id + i} item={item} />
+        ),
+      )}
     </div>
   );
 }

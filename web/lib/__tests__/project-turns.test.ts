@@ -33,12 +33,12 @@ describe("projectTurns", () => {
     const a = turns.find((t) => t.id === "task_a")!;
     expect(a.userMessage?.id).toBe("m1");
     expect(a.assistantMessages).toHaveLength(1);
-    expect(a.steps.map((s) => s.id)).toEqual(["s1"]);
+    expect(a.activityItems.map((s) => s.id)).toEqual(["s1", "ap1"]);
     expect(a.approvals).toHaveLength(1);
     expect(a.artifacts).toHaveLength(1);
 
     const b = turns.find((t) => t.id === "task_b")!;
-    expect(b.steps.map((s) => s.id)).toEqual(["s2"]);
+    expect(b.activityItems.map((s) => s.id)).toEqual(["s2"]);
   });
 
   it("collects untracked items into a single turn", () => {
@@ -49,7 +49,7 @@ describe("projectTurns", () => {
     const turns = projectTurns([], messages, steps, [], []);
     expect(turns).toHaveLength(1);
     expect(turns[0].id).toBe("untracked");
-    expect(turns[0].steps).toHaveLength(1);
+    expect(turns[0].activityItems).toHaveLength(1);
   });
 
   it("does not drop a message whose task row has not surfaced yet (doc 24.6)", () => {

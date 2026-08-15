@@ -144,7 +144,7 @@ export default function RunWorkspacePage() {
         />
         {error && (
           <div
-            className="flex items-center justify-between gap-3 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs"
+            className="flex shrink-0 items-center justify-between gap-3 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs"
             role="alert"
           >
             <span className="text-destructive">{error}</span>
@@ -154,13 +154,11 @@ export default function RunWorkspacePage() {
             </div>
           </div>
         )}
-        <div className="flex flex-1 min-h-0 overflow-hidden">
-          <AppShell
-            sidebar={sidebar}
-            conversation={<ConversationPane />}
-            workbench={<WorkbenchPane />}
-          />
-        </div>
+        <AppShell
+          sidebar={sidebar}
+          conversation={<ConversationPane />}
+          workbench={<WorkbenchPane />}
+        />
       </div>
 
       {mobileSidebarOpen && (
