@@ -1,5 +1,14 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// Servers are launched by e2e/servers.mjs (npm run test:e2e), which picks free
+// ports, starts an isolated local_test backend + temp DB, and waits for both to
+// be healthy before Playwright runs. The ports are forwarded through E2E_* env
+// vars so no fixed 8000/3100 is ever assumed and a developer's running server
+// is never reused.
+
+const apiUrl = process.env.E2E_API_URL || "http://127.0.0.1:8000";
+const webUrl = process.env.E2E_WEB_URL || "http://127.0.0.1:3100";
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
@@ -7,7 +16,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: "http://127.0.0.1:3100",
+    baseURL: webUrl,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "retain-on-failure",
@@ -15,30 +24,6 @@ export default defineConfig({
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
   ],
-  webServer: [
-    {
-      // Real FastAPI backend on the local_test provider so the no-mock
-      // realtime spec can drive real SQLite + SSE (doc 5.12). Playwright
-      // launches webServers from the config dir (web/), so cd to the repo
-      // root to resolve the `api` package and the ./data DB path.
-      command:
-        "cd .. && python -m uvicorn api.main:app --host 127.0.0.1 --port 8000",
-      url: "http://127.0.0.1:8000/api/runs",
-      reuseExistingServer: !process.env.CI,
-      timeout: 60_000,
-      cwd: "./",
-      env: {
-        ...process.env,
-        LLM_PROVIDER: "local_test",
-        DB_PATH: "./data/e2e.db",
-      },
-    },
-    {
-      command: "npm run dev -- -p 3100",
-      url: "http://127.0.0.1:3100/",
-      reuseExistingServer: !process.env.CI,
-      timeout: 120_000,
-      cwd: "./",
-    },
-  ],
 });
+
+export { apiUrl };

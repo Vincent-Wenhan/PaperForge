@@ -9,8 +9,13 @@ import { expect, test, type Page, type APIRequestContext } from "@playwright/tes
 
 const unique = () => `pw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+// The isolated backend is on a dynamically-picked port (e2e/servers.mjs). The
+// default APIRequestContext is bound to baseURL (the web port), so route these
+// requests at the API origin explicitly.
+const API_URL = process.env.E2E_API_URL || "http://127.0.0.1:8000";
+
 async function createTestRun(request: APIRequestContext): Promise<string> {
-  const resp = await request.post("/api/runs", {
+  const resp = await request.post(`${API_URL}/api/runs`, {
     data: {
       title: `realtime e2e ${unique()}`,
     },

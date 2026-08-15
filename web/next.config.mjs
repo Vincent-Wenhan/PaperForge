@@ -12,7 +12,7 @@ const nextConfig = {
     return [
       {
         source: '/api/:path*',
-        destination: `${process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:8000'}/api/:path*`,
+        destination: `${process.env.NEXT_API_PROXY_TARGET || 'http://localhost:8000'}/api/:path*`,
       },
     ];
   },
