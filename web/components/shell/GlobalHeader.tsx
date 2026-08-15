@@ -5,6 +5,7 @@ import { useTheme } from "@/lib/useTheme";
 import { useToast } from "@/lib/toast";
 import { runStatusLabel } from "@/lib/presentation";
 import type { Run } from "@/lib/store";
+import { DebugDrawer } from "./DebugDrawer";
 
 interface GlobalHeaderProps {
   onToggleCommandPalette?: () => void;
@@ -73,7 +74,7 @@ export function GlobalHeader({
   }, [onToggleSidebar, toast]);
 
   return (
-    <header className="flex items-center justify-between h-10 px-3 border-b border-border bg-background">
+    <header className="relative flex items-center justify-between h-10 px-3 border-b border-border bg-background">
       <div className="flex items-center gap-2">
         {onToggleSidebar && (
           <button
@@ -106,6 +107,7 @@ export function GlobalHeader({
           <span className={`h-1.5 w-1.5 rounded-full ${connectionDotClass(connectionStatus)}`} />
           {CONNECTION_LABEL[connectionStatus]}
         </span>
+        <DebugDrawer />
         <button
           onClick={toggleTheme}
           className="px-2 py-1 text-xs rounded hover:bg-accent"
