@@ -60,9 +60,11 @@ export function ConversationPane() {
   useEffect(() => () => cancelAnimationFrame(lastScroll.current), []);
 
   const scrollToLatest = () => {
+    const behavior: ScrollBehavior =
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior });
     bottomSentinelRef.current?.scrollIntoView({ block: "end" });
     setIsAtBottom(true);
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   };
 
   if (!currentRun) {
@@ -77,17 +79,21 @@ export function ConversationPane() {
   const orphanApprovals = turns.length === 0 ? pendingApprovals : [];
   const showEmpty = messages.length === 0 && events.length === 0;
 
+  const updateAtBottom = () => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const nearBottom =
+      root.scrollHeight - root.scrollTop - root.clientHeight < BOTTOM_EDGE;
+    setIsAtBottom(nearBottom);
+  };
+
   return (
     <section className="relative flex h-full min-h-0 flex-col overflow-hidden">
       <div
         ref={scrollRef}
-        onWheel={() => {
-          if (scrollRef.current) {
-            const nearBottom =
-              scrollRef.current.scrollHeight - scrollRef.current.scrollTop - scrollRef.current.clientHeight < BOTTOM_EDGE;
-            setIsAtBottom(nearBottom);
-          }
-        }}
+        onWheel={updateAtBottom}
+        onScroll={updateAtBottom}
+        onTouchEnd={updateAtBottom}
         className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
         data-testid="conversation-viewport"
       >
