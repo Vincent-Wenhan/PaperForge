@@ -14,6 +14,17 @@ from paperforge.storage.db import get_storage
 
 router = APIRouter()
 
+# Activity projection types. preview.ready has a real production emitter
+# (paperforge.orchestrator.events.preview_ready); file.* and
+# verification.completed are projected for future workflow wiring (Phase B
+# backend gap) and are fed today by E2E/mocked state.
+ACTIVITY_EVENT_TYPES = [
+    "file.created",
+    "file.changed",
+    "preview.ready",
+    "verification.completed",
+]
+
 
 class RunCreate(BaseModel):
     title: str | None = None
@@ -322,11 +333,20 @@ async def get_run_state(run_id: str) -> dict:
     tasks = [_to_task(row) for row in storage.list_tasks(run_id)]
     steps = storage.list_steps(run_id)
     event_cursor = storage.get_max_event_seq(run_id)
-    # Durable events feed Activity recovery. High-frequency delta events
-    # (message.delta, build/sandbox log deltas) would only bloat the projection
-    # and are never rendered as Activity, so they are excluded here; the steps
-    # table already carries their durable summary.
-    activity_events = [_to_event(row) for row in storage.list_run_events(run_id)]
+    # Durable events feed Activity recovery. Only Activity-relevant types are
+    # projected (file.*, preview.ready, verification.completed); high-frequency
+    # deltas (message.delta, build/sandbox log deltas) are never rendered as
+    # Activity — their durable summary lives in the steps table. Filtering runs
+    # in SQL and pages the filtered result in full, so relevant events beyond
+    # the first `limit` rows of the raw stream are not dropped.
+    activity_events = [
+        _to_event(row)
+        for row in storage.list_run_activity_events(
+            run_id,
+            event_types=ACTIVITY_EVENT_TYPES,
+            up_to_seq=event_cursor,
+        )
+    ]
 
     return {
         "run": _to_run(run).model_dump(),

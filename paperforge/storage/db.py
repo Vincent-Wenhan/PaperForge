@@ -1687,6 +1687,7 @@ class Storage:
         after_seq: int = 0,
         limit: int = 1000,
         up_to_seq: int | None = None,
+        event_types: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return persisted events for a run with seq > after_seq.
 
@@ -1694,10 +1695,19 @@ class Storage:
         returned. This lets an SSE route snapshot the DB upper bound
         before subscribing to live events, then replay everything up to
         that bound without race.
+
+        If ``event_types`` is given, the filter is applied in SQL (``type IN
+        (...)``) before ordering and paging, so matching events beyond the
+        ``limit``-row window are not silently dropped by a "first-N rows"
+        truncation.
         """
         query = """SELECT * FROM run_events
                    WHERE run_id = ? AND seq > ?"""
         params: list[Any] = [run_id, after_seq]
+        if event_types:
+            placeholders = ", ".join("?" for _ in event_types)
+            query += f" AND type IN ({placeholders})"
+            params.extend(event_types)
         if up_to_seq is not None:
             query += " AND seq <= ?"
             params.append(up_to_seq)
@@ -1715,6 +1725,38 @@ class Storage:
                         pass
                 out.append(d)
             return out
+
+    def list_run_activity_events(
+        self,
+        run_id: str,
+        *,
+        event_types: list[str],
+        after_seq: int = 0,
+        up_to_seq: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return all Activity-relevant events for a run, paged by seq.
+
+        Activity recovery must not silently drop relevant events that fall
+        beyond a fixed row window (e.g. when a run's first 1000 events are
+        high-frequency message.delta/log deltas). This pages through the
+        filtered ``type IN (...)` `` result in seq order until exhausted.
+        """
+        rows: list[dict[str, Any]] = []
+        cursor = after_seq
+        page_size = 500
+        while True:
+            page = self.list_run_events(
+                run_id,
+                after_seq=cursor,
+                limit=page_size,
+                up_to_seq=up_to_seq,
+                event_types=event_types,
+            )
+            rows.extend(page)
+            if len(page) < page_size:
+                break
+            cursor = page[-1]["seq"]
+        return rows
 
 
 _storage: Storage | None = None

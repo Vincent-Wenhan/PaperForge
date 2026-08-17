@@ -31,6 +31,18 @@ function previewReadyEvent(ts = "2026-08-11T00:00:00Z") {
   };
 }
 
+function fileChangedEvent(seq = 2) {
+  return {
+    id: "evt_file",
+    seq,
+    run_id: "run_layout_e2e",
+    task_id: "task_1",
+    type: "file.changed",
+    ts: "2026-08-11T00:00:01Z",
+    data: { path: "app/page.tsx" },
+  };
+}
+
 function seedRun(
   page: import("@playwright/test").Page,
   tasks: unknown[],
@@ -257,6 +269,35 @@ test("turn survives reload without duplicate (doc 40.11 / 7.6)", async ({ page }
   await page.reload();
   await expect(page.locator("[data-task-id='task_1']")).toHaveCount(1);
   await expect(page.locator("[data-task-id='task_1']").getByText("Build it")).toBeVisible();
+});
+
+test("activity survives reload without duplicate and stays clickable", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await seedRun(page, [TASK], "Build it", [previewReadyEvent(), fileChangedEvent()]);
+  await page.goto("/runs/run_layout_e2e");
+
+  const turn = page.locator("[data-task-id='task_1']");
+  await expect(turn).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Preview ready" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "app/page.tsx" })).toHaveCount(1);
+
+  await page.reload();
+  // Activity is rehydrated from the same /state snapshot — present, not duplicated.
+  await expect(page.locator("[data-task-id='task_1']")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Preview ready" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "app/page.tsx" })).toHaveCount(1);
+
+  // Still navigable to the correct workbench tab after reload.
+  await page.getByRole("button", { name: "Preview ready" }).click();
+  await expect(page.getByRole("tab", { name: /preview/i })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("button", { name: "app/page.tsx" }).click();
+  await expect(page.getByRole("tab", { name: /^changes$/i })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 });
 
 test("clicking a Preview ready activity opens the Preview tab", async ({ page }) => {
