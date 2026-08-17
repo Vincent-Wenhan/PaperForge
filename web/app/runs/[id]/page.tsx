@@ -75,7 +75,14 @@ export default function RunWorkspacePage() {
       if (e.key === "Escape") setMobileSidebarOpen(false);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+
+    // Lock body scroll while the off-canvas sidebar is open.
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
   }, [mobileSidebarOpen]);
 
   const handleNewRun = async () => {
@@ -165,7 +172,7 @@ export default function RunWorkspacePage() {
         <GlobalHeader
           onToggleCommandPalette={() => setPaletteOpen(true)}
           onToggleSidebar={toggleSidebar}
-          sidebarExpanded={!sidebarCollapsed}
+          sidebarExpanded={isMobile ? mobileSidebarOpen : !sidebarCollapsed}
           currentRun={currentRun}
           connectionStatus={session.error ? "error" : connection}
         />

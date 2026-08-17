@@ -347,6 +347,7 @@ export function Sidebar({
           className={`mobile-sidebar w-64 border-r border-border bg-muted/30 flex flex-col ${open ? "open" : ""}`}
           aria-label="Navigation"
           aria-hidden={!open}
+          inert={!open ? true : undefined}
         >
           {sidebarContent}
         </aside>

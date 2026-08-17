@@ -21,30 +21,15 @@ export function ConversationPane() {
   const pendingApprovals = useAppStore((s) => s.pendingApprovals);
   const artifacts = useAppStore((s) => s.artifacts);
   const resolvePendingApproval = useAppStore((s) => s.resolvePendingApproval);
+  const openWorkbench = useAppStore((s) => s.openWorkbench);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
 
-  // Sentry observes the bottom sentinel; when it is visible the pane follows
-  // new content, when the user scrolls up it stops and shows "Jump to latest".
-  useEffect(() => {
-    const root = scrollRef.current;
-    const target = bottomSentinelRef.current;
-    if (!root || !target) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setIsAtBottom(entry.isIntersecting),
-      { root, rootMargin: `0px 0px ${BOTTOM_EDGE}px 0px` },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, []);
-
   // Reset "at bottom" detection whenever a new run is loaded.
   const runKey = currentRun?.id;
-  useEffect(() => {
-    setIsAtBottom(true);
-  }, [runKey]);
+  useEffect(() => setIsAtBottom(true), [runKey]);
 
   // Follow the stream only while pinned to bottom, and only on commit to avoid
   // fighting the user mid-scroll. rAF batches deltas within a frame.
