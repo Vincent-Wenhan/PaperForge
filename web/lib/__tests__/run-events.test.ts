@@ -277,4 +277,52 @@ describe("run event reducer", () => {
     expect(useAppStore.getState().messages.length).toBe(0);
     expect(useAppStore.getState().steps.length).toBe(0);
   });
+
+  it("persists a top-level task_id onto the stored event when payload has none", () => {
+    useAppStore.setState({ lastSeq: 0 });
+    applyRunEvent({
+      version: 2,
+      id: "evt_top",
+      seq: 1,
+      run_id: "run_1",
+      task_id: "task_alpha",
+      type: "file.changed",
+      ts: Date.now(),
+      payload: { path: "app/page.tsx" },
+    });
+    const evt = useAppStore.getState().events.find((e) => e.id === "evt_top");
+    expect(evt?.task_id).toBe("task_alpha");
+    expect(evt?.data.task_id).toBeUndefined();
+  });
+
+  it("falls back to payload task_id/taskId for the stored event", () => {
+    useAppStore.setState({ lastSeq: 0 });
+    applyRunEvent({
+      version: 2,
+      id: "evt_taskid",
+      seq: 1,
+      run_id: "run_1",
+      type: "file.changed",
+      ts: Date.now(),
+      payload: { path: "a.ts", taskId: "task_beta" },
+    });
+    const evt = useAppStore.getState().events.find((e) => e.id === "evt_taskid");
+    expect(evt?.task_id).toBe("task_beta");
+  });
+
+  it("records top-level task_id in the unknown-event debug buffer", () => {
+    useAppStore.setState({ lastSeq: 5 });
+    applyRunEvent({
+      version: 2,
+      id: "evt_unknown_top",
+      seq: 6,
+      run_id: "run_1",
+      task_id: "task_gamma",
+      type: "future.thing",
+      ts: Date.now(),
+      payload: {},
+    });
+    const evt = useAppStore.getState().events.find((e) => e.id === "evt_unknown_top");
+    expect(evt?.task_id).toBe("task_gamma");
+  });
 });

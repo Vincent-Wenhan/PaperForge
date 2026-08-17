@@ -1,24 +1,32 @@
 "use client";
 
 import { useState } from "react";
-import type { ActivityItem } from "@/lib/project-turns";
+import type { ActivityItem, WorkbenchTarget } from "@/lib/project-turns";
 
 // Central presentation map: raw tool names are never shown to the user in the
-// normal view (doc 7.3). Expand for raw args/result.
-const TOOL_PRESENTATION: Record<string, { running: string; completed: string; category: string }> = {
-  parse_paper: { running: "Reading and structuring the paper", completed: "Paper structure extracted", category: "research" },
-  compose_capabilities: { running: "Combining paper capabilities", completed: "Capabilities composed", category: "planning" },
-  plan_product: { running: "Drafting the product plan", completed: "Product plan drafted", category: "planning" },
-  generate_nextjs_app: { running: "Generating the Next.js app", completed: "App generated", category: "code" },
-  verify_app: { running: "Verifying the generated app", completed: "Verification complete", category: "verification" },
-  run_in_sandbox: { running: "Starting the preview sandbox", completed: "Preview ready", category: "runtime" },
+// normal view (doc 7.3). Expand for raw args/result. Unknown tools collapse to
+// safe generic copy; their raw name only ever appears in Details/Debug Drawer.
+const TOOL_PRESENTATION: Record<string, { running: string; completed: string; failed: string; category: string }> = {
+  parse_paper: { running: "Reading and structuring the paper", completed: "Paper structure extracted", failed: "Could not parse the paper", category: "research" },
+  compose_capabilities: { running: "Combining paper capabilities", completed: "Capabilities composed", failed: "Could not compose capabilities", category: "planning" },
+  plan_product: { running: "Drafting the product plan", completed: "Product plan drafted", failed: "Could not draft the product plan", category: "planning" },
+  generate_nextjs_app: { running: "Generating the Next.js app", completed: "App generated", failed: "App generation failed", category: "code" },
+  verify_app: { running: "Verifying the generated app", completed: "Verification complete", failed: "Verification failed", category: "verification" },
+  run_in_sandbox: { running: "Starting the preview sandbox", completed: "Preview ready", failed: "Preview failed", category: "runtime" },
 };
 
-function toolTitle(item: ActivityItem, done: boolean): string {
-  const name = item.toolName ?? item.title;
-  const p = TOOL_PRESENTATION[name];
-  if (!p) return name;
-  return done ? p.completed : p.running;
+const GENERIC_TOOL = {
+  running: "Running a tool",
+  completed: "Tool completed",
+  failed: "Tool failed",
+  category: "tool",
+};
+
+function toolText(item: Extract<ActivityItem, { kind: "tool" }>): string {
+  const p = TOOL_PRESENTATION[item.toolName] ?? GENERIC_TOOL;
+  if (item.status === "failed") return p.failed;
+  if (item.status === "completed") return p.completed;
+  return p.running;
 }
 
 const STEP_ICON: Record<string, string> = {
@@ -39,28 +47,67 @@ function RowIcon({ status }: { status: ActivityItem["status"] }) {
   return <span className={statusColor(status)}>{STEP_ICON[status] ?? "○"}</span>;
 }
 
-function StepRow({ item }: { item: ActivityItem }) {
+const KIND_ICON: Record<string, string> = {
+  step: "○",
+  artifact: "📦",
+  file: "📄",
+  preview: "👁",
+  verification: "🧪",
+};
+
+type SimpleKind = Extract<ActivityItem, { kind: "artifact" | "file" | "preview" | "verification" }>;
+
+function SimpleKindRow({ item, onOpen }: { item: SimpleKind; onOpen?: (t: WorkbenchTarget) => void }) {
+  const label = item.type === "artifact" ? item.title
+    : item.type === "file" ? item.title
+    : item.type === "preview" ? "Preview ready"
+    : "Verification complete";
+  const target =
+    item.type === "artifact" ? { tab: "artifacts" as const }
+    : item.type === "file" ? item.changeKind === "changed" ? { tab: "changes" as const, filePath: item.filePath } : { tab: "code" as const, filePath: item.filePath }
+    : item.type === "preview" ? { tab: "preview" as const }
+    : { tab: "tests" as const };
+
+  const clickable = target && onOpen;
+  const inner = (
+    <div className="flex items-start gap-2 text-xs py-0.5">
+      <span className={statusColor(item.status)}>{KIND_ICON[item.kind] ?? "○"}</span>
+      <span className="font-medium">{label}</span>
+    </div>
+  );
+
+  return clickable ? (
+    <button onClick={() => onOpen!(target!)} className="w-full text-left hover:bg-accent rounded px-1 py-0.5">
+      {inner}
+    </button>
+  ) : (
+    inner
+  );
+}
+
+function StepRow({ item }: { item: Extract<ActivityItem, { kind: "step" }> }) {
   const running = item.status === "running";
   return (
     <div className="flex items-start gap-2 text-xs py-0.5">
       <RowIcon status={item.status} />
       <span className="font-medium">{item.title}</span>
-      {running && item.metadata?.percent !== undefined && (
-        <span className="text-muted-foreground">{Math.round(Number(item.metadata.percent))}%</span>
+      {running && item.step.percent !== undefined && (
+        <span className="text-muted-foreground">{Math.round(item.step.percent)}%</span>
       )}
-      {item.status === "failed" && item.summary && (
-        <span className="text-destructive truncate">{item.summary}</span>
+      {item.status === "failed" && item.step.summary && (
+        <span className="text-destructive truncate">{item.step.summary}</span>
       )}
-      {item.summary && item.status === "completed" && (
-        <span className="text-muted-foreground truncate">{item.summary}</span>
+      {item.step.summary && item.status === "completed" && (
+        <span className="text-muted-foreground truncate">{item.step.summary}</span>
       )}
     </div>
   );
 }
 
-function ToolRow({ item }: { item: ActivityItem }) {
+function ToolRow({ item }: { item: Extract<ActivityItem, { kind: "tool" }> }) {
   const [expanded, setExpanded] = useState(false);
-  const done = item.status === "completed";
+  const done = item.status !== "running";
+  const failed = item.status === "failed";
 
   return (
     <div className="border border-border rounded-lg overflow-hidden">
@@ -68,9 +115,9 @@ function ToolRow({ item }: { item: ActivityItem }) {
         onClick={() => setExpanded(!expanded)}
         className="w-full px-3 py-1.5 bg-muted/40 flex items-center justify-between text-xs hover:bg-muted"
       >
-        <span className={"flex items-center gap-2 " + statusColor(done ? "completed" : "running")}>
-          <span>{done ? "✓" : "●"}</span>
-          <span className="font-medium">{toolTitle(item, done)}</span>
+        <span className={"flex items-center gap-2 " + statusColor(failed ? "failed" : done ? "completed" : "running")}>
+          <span>{failed ? "✗" : done ? "✓" : "●"}</span>
+          <span className="font-medium">{toolText(item)}</span>
         </span>
         <span className="text-muted-foreground">{expanded ? "▲" : "▼"}</span>
       </button>
@@ -78,6 +125,10 @@ function ToolRow({ item }: { item: ActivityItem }) {
         <div className="p-2 space-y-2">
           {item.args !== undefined && <Details label="Input" value={item.args} />}
           {done && item.result !== undefined && <Details label="Output" value={item.result} />}
+          {/* Raw tool name only surfaces in Details, never in the row label. */}
+          {TOOL_PRESENTATION[item.toolName] === undefined && (
+            <div className="text-[11px] text-muted-foreground">tool: {item.toolName}</div>
+          )}
         </div>
       )}
     </div>
@@ -96,17 +147,22 @@ function Details({ label, value }: { label: string; value: unknown }) {
   );
 }
 
-export function ActivityTimeline({ items }: { items: ActivityItem[] }) {
+export function ActivityTimeline({
+  items,
+  onOpen,
+}: {
+  items: ActivityItem[];
+  onOpen?: (target: WorkbenchTarget) => void;
+}) {
   if (items.length === 0) return null;
   return (
     <div className="my-2 space-y-1.5">
-      {items.map((item, i) =>
-        item.type === "tool" ? (
-          <ToolRow key={item.id + i} item={item} />
-        ) : (
-          <StepRow key={item.id + i} item={item} />
-        ),
-      )}
+      {items.map((item, i) => {
+        if (item.type === "tool") return <ToolRow key={item.id + i} item={item} />;
+        if (item.type === "step") return <StepRow key={item.id + i} item={item} />;
+        if (item.type === "approval") return null; // rendered as ApprovalCard by the caller
+        return <SimpleKindRow key={item.id + i} item={item} onOpen={onOpen} />;
+      })}
     </div>
   );
 }

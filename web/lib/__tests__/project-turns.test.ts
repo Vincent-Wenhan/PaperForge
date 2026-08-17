@@ -33,7 +33,9 @@ describe("projectTurns", () => {
     const a = turns.find((t) => t.id === "task_a")!;
     expect(a.userMessage?.id).toBe("m1");
     expect(a.assistantMessages).toHaveLength(1);
-    expect(a.activityItems.map((s) => s.id)).toEqual(["s1", "ap1"]);
+    // Artifacts now project as artifact ActivityItems alongside steps/approvals.
+    expect(a.activityItems.map((s) => s.id).sort()).toEqual(["ap1", "ar1", "s1"]);
+    expect(a.activityItems.some((x) => x.type === "artifact" && x.artifact?.id === "ar1")).toBe(true);
     expect(a.approvals).toHaveLength(1);
     expect(a.artifacts).toHaveLength(1);
 
@@ -130,5 +132,78 @@ describe("projectTurns", () => {
       expect(tools.find((t) => t.id === "a")!.status).toBe("completed");
       expect(tools.find((t) => t.id === "b")!.status).toBe("running");
     });
+  });
+
+  it("marks a legacy/untracked turn as queued (never completed without evidence)", () => {
+    const messages: Message[] = [
+      msg("m1", "user", "untracked"),
+      msg("m2", "assistant", "untracked"),
+    ];
+    const turns = projectConversationTurns({ tasks: [], messages, steps: [], approvals: [], artifacts: [] });
+    const t = turns.find((x) => x.id === "untracked")!;
+    expect(t.isLegacy).toBe(true);
+    expect(t.status).toBe("queued");
+  });
+
+  it("sorts activity items deterministically with stable id tie-break", () => {
+    // Two steps at the same timestamp must not shuffle across renders.
+    const same = "2026-08-11T00:00:00Z";
+    const steps: AgentStep[] = [
+      { id: "sB", task_id: "t1", title: "B", status: "completed" },
+      { id: "sA", task_id: "t1", title: "A", status: "completed" },
+    ];
+    const a = projectConversationTurns({ tasks: [{ id: "t1", task_id: "t1", status: "completed" }], messages: [], steps, approvals: [], artifacts: [] })[0];
+    const b = projectConversationTurns({ tasks: [{ id: "t1", task_id: "t1", status: "completed" }], messages: [], steps, approvals: [], artifacts: [] })[0];
+    expect(a.activityItems.map((x) => x.id)).toEqual(b.activityItems.map((x) => x.id));
+  });
+
+  it("projects a failed tool result as a failed tool activity", () => {
+    const tasks = [{ id: "t1", task_id: "t1", status: "completed" as const }];
+    const messages: Message[] = [
+      { id: "m1", public_id: "m1", role: "assistant", content: "", task_id: "t1", tool_calls: [{ id: "c1", name: "verify_app", args: {} }] },
+      { id: "r1", public_id: "r1", role: "tool", content: "{\"ok\":false,\"error\":\"boom\"}", task_id: "t1", tool_call_id: "c1" },
+    ];
+    const turns = projectConversationTurns({ tasks, messages, steps: [], approvals: [], artifacts: [] });
+    const tool = turns[0].activityItems.find((x) => x.type === "tool")!;
+    expect(tool.status).toBe("failed");
+  });
+
+  it("groups events by top-level task_id when payload has no task_id", () => {
+    const tasks = [{ id: "t1", task_id: "t1", status: "completed" as const }];
+    const events = [
+      { id: "e1", type: "file.changed", run_id: "r", task_id: "t1", ts: 1786406400, data: { path: "app/page.tsx" } },
+      { id: "e2", type: "preview.ready", run_id: "r", task_id: "t1", ts: 1786406401, data: { preview_url: "http://x" } },
+    ];
+    const turns = projectConversationTurns({ tasks, messages: [], steps: [], approvals: [], artifacts: [], events });
+    expect(turns.some((t) => t.id === "t1")).toBe(true);
+    const turn = turns.find((t) => t.id === "t1")!;
+    expect(turn.activityItems.some((a) => a.type === "file")).toBe(true);
+    expect(turn.activityItems.some((a) => a.type === "preview")).toBe(true);
+    // No spurious untracked turn for events that are task-scoped top-level.
+    expect(turns.some((t) => t.id === "untracked")).toBe(false);
+  });
+
+  it("does not create a spurious untracked turn for top-level task_id events", () => {
+    const events = [
+      { id: "e1", type: "file.changed", run_id: "r", task_id: "t1", ts: 1786406400, data: { path: "x" } },
+    ];
+    const turns = projectConversationTurns({ tasks: [{ id: "t1", task_id: "t1", status: "completed" }], messages: [], steps: [], approvals: [], artifacts: [], events });
+    expect(turns.map((t) => t.id)).toEqual(["t1"]);
+  });
+
+  it("normalizes Unix-second timestamps so activity sorts into 2026 not 1970", () => {
+    const tasks = [{ id: "t1", task_id: "t1", status: "completed" as const }];
+    // Unix seconds for two file events 1000ms apart; a naive Date(sec) would put
+    // both in 1970 and collapse the ordering.
+    const events = [
+      { id: "e1", type: "file.changed", run_id: "r", task_id: "t1", ts: 1786406400, data: { path: "a.ts" } },
+      { id: "e2", type: "file.changed", run_id: "r", task_id: "t1", ts: 1786406401, data: { path: "b.ts" } },
+    ];
+    const turns = projectConversationTurns({ tasks, messages: [], steps: [], approvals: [], artifacts: [], events });
+    const files = turns[0].activityItems.filter((a) => a.type === "file");
+    expect(files).toHaveLength(2);
+    expect(files[0].filePath).toBe("a.ts");
+    expect(files[1].filePath).toBe("b.ts");
+    expect(files[0].timestamp).toMatch(/^2026-/);
   });
 });

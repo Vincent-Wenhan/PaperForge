@@ -39,4 +39,5 @@ export interface RunSession {
   steps?: AgentStep[];
   event_cursor: number;
   preview?: PreviewState | null;
+  events?: Event[];
 }

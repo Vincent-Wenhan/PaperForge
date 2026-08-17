@@ -7,12 +7,12 @@ import { ApprovalCard } from "../ApprovalCard";
 import { Composer } from "../Composer";
 import { EmptyState } from "../Skeleton";
 import { ActivityTimeline } from "../ActivityTimeline";
-import { projectTurns } from "@/lib/project-turns";
+import { projectConversationTurns, type WorkbenchTarget } from "@/lib/project-turns";
 import { taskStatusLabel } from "@/lib/presentation";
 
 const BOTTOM_EDGE = 120;
 
-export function ConversationPane() {
+export function ConversationPane({ onOpenWorkbench }: { onOpenWorkbench?: (target: WorkbenchTarget) => void }) {
   const currentRun = useAppStore((s) => s.currentRun);
   const messages = useAppStore((s) => s.messages);
   const events = useAppStore((s) => s.events);
@@ -60,7 +60,14 @@ export function ConversationPane() {
     );
   }
 
-  const turns = projectTurns(tasks, messages, steps, pendingApprovals, artifacts);
+  const turns = projectConversationTurns({
+    tasks,
+    messages,
+    steps,
+    approvals: pendingApprovals,
+    artifacts,
+    events,
+  });
   const orphanApprovals = turns.length === 0 ? pendingApprovals : [];
   const showEmpty = messages.length === 0 && events.length === 0;
 
@@ -112,14 +119,31 @@ export function ConversationPane() {
                   streaming={false}
                   failed={turn.userMessage.status === "failed"}
                   error={turn.userMessage.error ?? turn.userMessage.content}
-                  toolCalls={turn.userMessage.tool_calls}
+                  toolCalls={
+                    Array.isArray(turn.userMessage.tool_calls)
+                      ? turn.userMessage.tool_calls
+                      : undefined
+                  }
                   toolCallId={turn.userMessage.tool_call_id}
                 />
               )}
 
               {(turn.activityItems.length > 0 || turn.assistantMessages.length > 0) && (
                 <div className="pl-2">
-                  <ActivityTimeline items={turn.activityItems} />
+                  <ActivityTimeline
+                    items={turn.activityItems}
+                    onOpen={
+                      onOpenWorkbench ??
+                      ((target) =>
+                        openWorkbench(
+                          target.tab === "artifacts" ? "artifacts"
+                          : target.tab === "preview" ? "preview"
+                          : target.tab === "tests" ? "tests"
+                          : target.tab === "changes" ? "changes"
+                          : "code",
+                        ))
+                    }
+                  />
                   {turn.approvals.map((approval) => (
                     <ApprovalCard
                       key={approval.approval_id ?? approval.id}
@@ -134,23 +158,12 @@ export function ConversationPane() {
                       role={msg.role}
                       content={msg.content}
                       streaming={msg.streaming}
-                      toolCalls={msg.tool_calls}
+                      toolCalls={
+                        Array.isArray(msg.tool_calls) ? msg.tool_calls : undefined
+                      }
                       toolCallId={msg.tool_call_id}
                     />
                   ))}
-                  {turn.artifacts.length > 0 && (
-                    <div className="space-y-1">
-                      {turn.artifacts.map((artifact) => (
-                        <div
-                          key={artifact.id}
-                          className="text-xs font-mono text-muted-foreground flex items-center gap-2"
-                        >
-                          <span>📄 {artifact.type}</span>
-                          <span>{artifact.path}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
                 </div>
               )}
             </section>

@@ -121,6 +121,27 @@ def _to_task(row: dict[str, Any]) -> dict[str, Any]:
     return task
 
 
+def _to_event(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a durable run_event row into the SSE v2 envelope shape."""
+    data = row.get("data") or {}
+    if isinstance(data, str):
+        try:
+            import json
+
+            data = json.loads(data)
+        except (json.JSONDecodeError, TypeError):
+            data = {}
+    return {
+        "id": row["id"],
+        "seq": row["seq"],
+        "run_id": row["run_id"],
+        "task_id": row.get("task_id"),
+        "type": row["type"],
+        "ts": row.get("created_at"),
+        "data": data,
+    }
+
+
 @router.post("", response_model=Run)
 async def create_run(req: RunCreate) -> Run:
     storage = get_storage()
@@ -301,6 +322,11 @@ async def get_run_state(run_id: str) -> dict:
     tasks = [_to_task(row) for row in storage.list_tasks(run_id)]
     steps = storage.list_steps(run_id)
     event_cursor = storage.get_max_event_seq(run_id)
+    # Durable events feed Activity recovery. High-frequency delta events
+    # (message.delta, build/sandbox log deltas) would only bloat the projection
+    # and are never rendered as Activity, so they are excluded here; the steps
+    # table already carries their durable summary.
+    activity_events = [_to_event(row) for row in storage.list_run_events(run_id)]
 
     return {
         "run": _to_run(run).model_dump(),
@@ -313,6 +339,7 @@ async def get_run_state(run_id: str) -> dict:
         "tasks": tasks,
         "steps": steps,
         "event_cursor": event_cursor,
+        "events": activity_events,
     }
 
 

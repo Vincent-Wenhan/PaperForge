@@ -40,3 +40,12 @@ def test_run_state_contains_normalized_recovery_contract(storage):
     assert payload["pending_approvals"][0]["approval_id"] == approval["id"]
     assert payload["event_cursor"] == event["seq"]
 
+    # Durable events are returned for Activity recovery, each normalized into
+    # the v2 envelope shape with top-level task_id.
+    events = payload["events"]
+    assert any(e["type"] == "task.phase.changed" for e in events)
+    target = next(e for e in events if e["type"] == "task.phase.changed")
+    assert target["task_id"] == task["id"]
+    assert target["seq"] == event["seq"]
+    assert target["data"]["phase"] == "generated"
+

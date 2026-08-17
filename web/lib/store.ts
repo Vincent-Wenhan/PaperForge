@@ -11,7 +11,7 @@ export interface Message {
   task_id?: string;
   role: "user" | "assistant" | "tool";
   content: string;
-  tool_calls?: unknown[];
+  tool_calls?: unknown[] | string;
   tool_call_id?: string;
   name?: string;
   created_at?: string;
@@ -62,6 +62,7 @@ export interface Event {
   type: string;
   data: any;
   run_id: string;
+  task_id?: string | null;
   ts?: number | string;
   seq?: number;
 }
@@ -158,6 +159,7 @@ interface AppState {
   replaceMessages: (msgs: Message[]) => void;
   removeMessage: (messageId: string) => void;
   addEvent: (event: Event) => void;
+  setEvents: (events: Event[]) => void;
   upsertStep: (step: AgentStep) => void;
   setSteps: (steps: AgentStep[]) => void;
   appendSandboxLog: (log: SandboxLog) => void;
@@ -169,6 +171,8 @@ interface AppState {
   updateArtifact: (artifact: Partial<Artifact> & Pick<Artifact, "id">) => void;
   updateRunStatus: (status: string) => void;
   setActiveTab: (tab: "preview" | "files" | "artifacts" | "console" | "verification") => void;
+  openWorkbench: (tab?: "preview" | "code" | "changes" | "tests" | "artifacts") => void;
+  workbenchRequest: { tab: "preview" | "code" | "changes" | "tests" | "artifacts"; seq: number } | null;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setIsRunning: (running: boolean) => void;
@@ -197,6 +201,7 @@ export const useAppStore = create<AppState>((set) => ({
   attachments: [],
   isRunning: false,
   activeTab: "preview",
+  workbenchRequest: null,
   sidebarCollapsed: false,
   workbenchMode: "closed",
   workbenchPinnedClosed: false,
@@ -356,6 +361,7 @@ export const useAppStore = create<AppState>((set) => ({
         events: events.length > 500 ? events.slice(-500) : events,
       };
     }),
+  setEvents: (events) => set({ events }),
   upsertStep: (step) =>
     set((s) => {
       const idx = s.steps.findIndex((item) => item.id === step.id);
@@ -403,6 +409,12 @@ export const useAppStore = create<AppState>((set) => ({
   updateRunStatus: (status) =>
     set((s) => (s.currentRun ? { currentRun: { ...s.currentRun, status } } : {})),
   setActiveTab: (tab) => set({ activeTab: tab }),
+  openWorkbench: (tab) =>
+    set((s) => ({
+      workbenchMode: "open",
+      workbenchPinnedClosed: tab !== undefined ? false : s.workbenchPinnedClosed,
+      workbenchRequest: tab ? { tab, seq: Date.now() } : null,
+    })),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
   setIsRunning: (running) => set({ isRunning: running }),

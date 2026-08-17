@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "node e2e/servers.mjs",
+    "test:e2e:lifecycle": "node --test e2e/servers-lifecycle.mjs",
     "api:types": "openapi-typescript http://localhost:8000/openapi.json -o lib/api/schema.d.ts"
   },
   "dependencies": {

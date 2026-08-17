@@ -48,6 +48,7 @@ function toStoreEvent(event: KnownRunEvent, data: Record<string, any>): Event {
     type: event.type,
     data,
     run_id: event.run_id,
+    task_id: event.task_id ?? data.task_id ?? data.taskId ?? null,
     ts: event.ts,
     seq: event.seq,
   };
@@ -103,6 +104,7 @@ export function applyRunEvent(
       type: event.type,
       data: eventDataUnknown(event),
       run_id: event.run_id,
+      task_id: event.task_id ?? null,
       ts: event.ts,
       seq: event.seq,
     });

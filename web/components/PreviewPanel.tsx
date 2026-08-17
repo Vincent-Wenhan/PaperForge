@@ -37,6 +37,7 @@ export function PreviewPanel() {
   const artifacts = useAppStore((s) => s.artifacts);
   const events = useAppStore((s) => s.events);
   const appArtifactId = artifacts.find((artifact) => artifact.type === "nextjs_app")?.id;
+  const workbenchRequest = useAppStore((s) => s.workbenchRequest);
   const { toast } = useToast();
 
   const [activeTab, setActiveTab] = useState<Tab>("preview");
@@ -54,6 +55,20 @@ export function PreviewPanel() {
     }
     previousAppId.current = appArtifactId;
   }, [appArtifactId]);
+
+  // External navigation (e.g. activity timeline "Open" targets) switches the
+  // active workbench tab via a request with a monotonic seq to retrigger.
+  useEffect(() => {
+    if (!workbenchRequest) return;
+    const tab = workbenchRequest.tab;
+    const target: Tab =
+      tab === "code" ? "code"
+      : tab === "changes" ? "changes"
+      : tab === "tests" ? "tests"
+      : tab === "artifacts" ? "artifacts"
+      : "preview";
+    setActiveTab(target);
+  }, [workbenchRequest]);
 
   useEffect(() => {
     let active = true;

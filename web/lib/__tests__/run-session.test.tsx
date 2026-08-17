@@ -91,4 +91,29 @@ describe("run session", () => {
     expect(useAppStore.getState().connection).toBe("offline");
     expect(sse.disconnect).toHaveBeenCalled();
   });
+
+  it("hydrates durable events into the store for Activity recovery", async () => {
+    getRunState.mockResolvedValue({
+      run: { id: "run_1", title: "Run", status: "active", created_at: "now", updated_at: "now" },
+      messages: [],
+      artifacts: [],
+      sandbox: null,
+      pending_approvals: [],
+      approvals: [],
+      tasks: [{ id: "task_1", task_id: "task_1", status: "completed" }],
+      event_cursor: 3,
+      events: [
+        { id: "evt_1", seq: 1, run_id: "run_1", task_id: "task_1", type: "file.changed", ts: 1786483200, data: { path: "app/x.tsx" } },
+        { id: "evt_2", seq: 2, run_id: "run_1", task_id: "task_1", type: "preview.ready", ts: 1786483201, data: { preview_url: "http://x" } },
+      ],
+    });
+
+    renderHook(() => useRunSession("run_1"));
+    await waitFor(() => expect(getRunState).toHaveBeenCalledTimes(1));
+    const events = useAppStore.getState().events;
+    expect(events).toHaveLength(2);
+    expect(events[0].task_id).toBe("task_1");
+    // Cursor still advanced from event_cursor, not from the event count.
+    expect(useAppStore.getState().lastSeq).toBe(3);
+  });
 });

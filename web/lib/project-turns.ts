@@ -1,26 +1,71 @@
 import type { Task } from "./contracts";
-import type { AgentStep, Approval, Artifact, Message } from "./store";
+import type { AgentStep, Approval, Artifact, Message, Event } from "./store";
+import { normalizeEventTimestamp } from "./timestamps";
 
 // Unified conversation-turn projection (doc §7.1). Turns are derived purely
-// from durable entities (tasks/messages/steps/approvals/artifacts) keyed by
-// task_id. The consuming component must NOT stitch arrays across entities —
-// every association lives here so the result is refresh-consistent.
+// from durable entities (tasks/messages/steps/approvals/artifacts/events)
+// keyed by task_id. The consuming component must NOT stitch arrays across
+// entities — every association lives here so the result is refresh-consistent.
 
-export interface ActivityItem {
-  type: "tool" | "step" | "approval" | "error";
+export type ActivityItem = {
   id: string;
-  kind: ActivityItem["type"];
-  title: string;
-  summary?: string;
   status: "queued" | "running" | "completed" | "failed";
   timestamp?: string;
-  durationMs?: number;
-  metadata?: Record<string, unknown>;
-  target?: { tab: string; [key: string]: unknown };
-  toolName?: string;
-  args?: unknown;
-  result?: unknown;
-}
+} & (
+  | {
+      type: "tool";
+      kind: "tool";
+      toolName: string;
+      args?: unknown;
+      result?: unknown;
+      resultStatus?: "completed" | "failed";
+    }
+  | {
+      type: "step";
+      kind: "step";
+      step: AgentStep;
+      title: string;
+    }
+  | {
+      type: "approval";
+      kind: "approval";
+      approval: Approval;
+      title: string;
+    }
+  | {
+      type: "artifact";
+      kind: "artifact";
+      artifact: Artifact;
+      title: string;
+    }
+  | {
+      type: "file";
+      kind: "file";
+      filePath: string;
+      changeKind: "created" | "changed";
+      title: string;
+    }
+  | {
+      type: "preview";
+      kind: "preview";
+      previewUrl?: string | null;
+      title: string;
+    }
+  | {
+      type: "verification";
+      kind: "verification";
+      reportId?: string;
+      passed?: boolean;
+      title: string;
+    }
+);
+
+export type WorkbenchTarget =
+  | { tab: "artifacts" }
+  | { tab: "code"; filePath: string; line?: number }
+  | { tab: "changes"; filePath?: string }
+  | { tab: "preview" }
+  | { tab: "tests" };
 
 export interface ConversationTurn {
   id: string;
@@ -31,7 +76,6 @@ export interface ConversationTurn {
   activityItems: ActivityItem[];
   approvals: Approval[];
   artifacts: Artifact[];
-  verification: unknown | null;
   status: Task["status"];
   startedAt?: string;
   updatedAt?: string | null;
@@ -62,20 +106,45 @@ function compareIso(a: string | undefined, b: string | undefined): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+// Deterministic total order: primary sort by timestamp, tie-break by a stable
+// id so equal-timestamp items (and items with no timestamp) never shuffle
+// between renders or across reloads.
 function compareActivity(a: ActivityItem, b: ActivityItem): number {
-  const at = a.timestamp ?? "";
-  const bt = b.timestamp ?? "";
-  if (at !== bt) return a.timestamp && b.timestamp ? compareIso(a.timestamp, b.timestamp) : a.timestamp ? -1 : 1;
-  return 0;
+  const byTs = compareIso(a.timestamp, b.timestamp);
+  if (byTs !== 0) return byTs;
+  return compareIso(a.id, b.id);
 }
 
-// Stable activity timeline: sort by timestamp, not by kind. Turns store only
-// an activityItems list; the component renders it in order.
+// A tool result message may itself carry a failure marker (structural result or
+// message status), which overrides the default "completed" once a result exists.
+function toolFailed(resultMsg: Message | undefined): boolean {
+  if (!resultMsg) return false;
+  if (resultMsg.status === "failed") return true;
+  const content = resultMsg.content ?? "";
+  if (typeof content === "string") {
+    const trimmed = content.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        if (parsed.ok === false) return true;
+        if (parsed.error !== undefined && parsed.error !== null) return true;
+        if (parsed.status && String(parsed.status).toLowerCase() === "failed") return true;
+      }
+    } catch {
+      // not JSON — not a failure signal
+    }
+  }
+  return false;
+}
+
 function buildActivities(
   assistantMessages: Message[],
   toolMessages: Message[],
   steps: AgentStep[],
   approvals: Approval[],
+  artifacts: Artifact[],
+  events: Event[],
 ): ActivityItem[] {
   const items: ActivityItem[] = [];
 
@@ -85,20 +154,24 @@ function buildActivities(
     toolMessages.filter((m) => m.tool_call_id).map((m) => [m.tool_call_id!, m]),
   );
   for (const message of assistantMessages) {
-    for (const call of message.tool_calls ?? []) {
+    const calls = Array.isArray(message.tool_calls)
+      ? message.tool_calls
+      : [];
+    for (const call of calls) {
       const c = call as { id?: string; name?: string; args?: unknown };
-      const id = c.id ?? `${message.id}-${c.name ?? ""}-${(message.tool_calls ?? []).indexOf(call)}`;
+      const id = c.id ?? `${message.id}-${c.name ?? ""}`;
       const resultMsg = results.get(id);
+      const failed = toolFailed(resultMsg);
       items.push({
         type: "tool",
-        id,
         kind: "tool",
-        title: c.name ?? "tool",
+        id,
         toolName: c.name ?? "tool",
         args: c.args,
         result: resultMsg?.content,
-        status: resultMsg ? "completed" : "running",
-        timestamp: message.created_at,
+        resultStatus: failed ? "failed" : undefined,
+        status: resultMsg ? (failed ? "failed" : "completed") : "running",
+        timestamp: resultMsg?.created_at ?? message.created_at,
       });
     }
   }
@@ -106,25 +179,99 @@ function buildActivities(
   for (const step of steps) {
     items.push({
       type: "step",
-      id: step.id,
       kind: "step",
+      id: step.id,
+      step,
       title: step.title ?? step.kind ?? step.id.slice(0, 12),
-      summary: step.summary,
       status: step.status === "pending" ? "queued" : step.status,
-      metadata: step.percent !== undefined ? { percent: step.percent } : undefined,
-    });
+      timestamp: undefined,
+    } satisfies Extract<ActivityItem, { kind: "step" }>);
   }
 
+  // Approvals are only ActivityItems; the ApprovalCard is rendered by the
+  // caller as their interactive view, never duplicated as a plain step row.
   for (const approval of approvals) {
     items.push({
       type: "approval",
-      id: approval.approval_id ?? approval.id ?? `approval-${approval.tool}`,
       kind: "approval",
+      id: approval.approval_id ?? approval.id ?? `approval-${approval.tool}`,
+      approval,
       title: approval.tool_name ?? approval.tool ?? "Approval",
-      status: approval.status === "pending" ? "running" : approval.status === "approved" ? "completed" : "failed",
+      status:
+        approval.status === "pending"
+          ? "running"
+          : approval.status === "approved"
+            ? "completed"
+            : "failed",
       timestamp: approval.created_at,
-      metadata: { args: approval.args },
-    });
+    } satisfies Extract<ActivityItem, { kind: "approval" }>);
+  }
+
+  for (const artifact of artifacts) {
+    items.push({
+      type: "artifact",
+      kind: "artifact",
+      id: artifact.id,
+      artifact,
+      title: artifact.type,
+      status: "completed",
+      timestamp: artifact.created_at,
+    } satisfies Extract<ActivityItem, { kind: "artifact" }>);
+  }
+
+  // file.created / file.changed / preview.ready / verification.completed
+  // arrive as events, not durable entities, so they are projected from the
+  // event log. They carry their own task_id when present.
+  const eventTimestamp = (e: Event): string | undefined =>
+    normalizeEventTimestamp(e.ts);
+
+  for (const event of events) {
+    const data = event.data ?? {};
+    switch (event.type) {
+      case "file.created":
+      case "file.changed": {
+        const filePath = typeof data.path === "string" ? data.path : undefined;
+        if (!filePath) break;
+        items.push({
+          type: "file",
+          kind: "file",
+          id: `${event.type}:${filePath}`,
+          filePath,
+          changeKind: event.type === "file.created" ? "created" : "changed",
+          title: filePath,
+          status: "completed",
+          timestamp: eventTimestamp(event),
+        });
+        break;
+      }
+      case "preview.ready": {
+        items.push({
+          type: "preview",
+          kind: "preview",
+          id: "preview.ready",
+          previewUrl: typeof data.preview_url === "string" ? data.preview_url : (data.preview_url ?? null),
+          title: "Preview ready",
+          status: "completed",
+          timestamp: eventTimestamp(event),
+        });
+        break;
+      }
+      case "verification.completed": {
+        items.push({
+          type: "verification",
+          kind: "verification",
+          id: typeof data.report_id === "string" ? `verification:${data.report_id}` : "verification.completed",
+          reportId: typeof data.report_id === "string" ? data.report_id : undefined,
+          passed: typeof data.passed === "boolean" ? data.passed : undefined,
+          title: "Verification complete",
+          status: data.passed === false ? "failed" : "completed",
+          timestamp: eventTimestamp(event),
+        });
+        break;
+      }
+      default:
+        break;
+    }
   }
 
   return items.sort(compareActivity);
@@ -149,30 +296,22 @@ export function projectConversationTurns(input: {
   steps: AgentStep[];
   approvals: Approval[];
   artifacts: Artifact[];
-  events?: unknown[];
-  verificationReports?: unknown[];
+  events?: Event[];
 }): ConversationTurn[] {
-  const { tasks, messages, steps, approvals, artifacts, verificationReports = [] } = input;
+  const { tasks, messages, steps, approvals, artifacts, events = [] } = input;
 
   const messageByTask = groupByTask(messages, taskIdOf);
   const stepByTask = groupByTask(steps, taskIdOf);
   const approvalByTask = groupByTask(approvals, taskIdOf);
   const artifactByTask = groupByTask(artifacts, taskIdOf);
-
-  const verificationByTask = new Map<string, unknown[]>();
-  for (const report of verificationReports) {
-    const task_id = (report as { task_id?: string }).task_id ?? "untracked";
-    const list = verificationByTask.get(task_id);
-    if (list) list.push(report);
-    else verificationByTask.set(task_id, [report]);
-  }
+  const eventByTask = groupByTask(events, (e) => e.task_id ?? e.data?.task_id ?? e.data?.taskId ?? "untracked");
 
   const referencedIds = new Set<string>();
   for (const id of messageByTask.keys()) if (id !== "untracked") referencedIds.add(id);
   for (const id of stepByTask.keys()) if (id !== "untracked") referencedIds.add(id);
   for (const id of approvalByTask.keys()) if (id !== "untracked") referencedIds.add(id);
   for (const id of artifactByTask.keys()) if (id !== "untracked") referencedIds.add(id);
-  for (const id of verificationByTask.keys()) if (id !== "untracked") referencedIds.add(id);
+  for (const id of eventByTask.keys()) if (id !== "untracked") referencedIds.add(id);
 
   const turns: ConversationTurn[] = [];
   const seen = new Set<string>();
@@ -190,7 +329,9 @@ export function projectConversationTurns(input: {
     const assistantMessages = taskMessages.filter((m) => m.role === "assistant");
     const toolMessages = taskMessages.filter((m) => m.role === "tool");
     const { startedAt, updatedAt, completedAt, durationMs } = deriveTimestamps(task);
-    const verifications = verificationByTask.get(id) || [];
+    // A turn with no task row is legacy/untracked — its status is only claimed
+    // once an explicit completed task exists, never synthesized.
+    const hasTask = task !== null;
     turns.push({
       id,
       task: task ?? { id, status: "queued" },
@@ -202,16 +343,17 @@ export function projectConversationTurns(input: {
         toolMessages,
         (stepByTask.get(id) || []) as AgentStep[],
         approvalByTask.get(id) || [],
+        artifactByTask.get(id) || [],
+        eventByTask.get(id) || [],
       ),
       approvals: approvalByTask.get(id) || [],
       artifacts: artifactByTask.get(id) || [],
-      verification: verifications.length ? verifications[verifications.length - 1] : null,
-      status: task?.status ?? "queued",
+      status: hasTask ? task?.status ?? "queued" : "queued",
       startedAt,
       updatedAt,
       completedAt,
       durationMs,
-      isLegacy: id === "untracked",
+      isLegacy: !hasTask,
     });
   };
 
@@ -225,19 +367,17 @@ export function projectConversationTurns(input: {
     if (!seen.has(id)) buildTurn(id, taskById.get(id) ?? null);
   }
 
-  // Legacy / untracked entities (no task_id) land in a single turn.
+  // Legacy / untracked entities (no task_id) land in a single turn. It is
+  // never marked completed — there is no task row proving completion.
   const untrackedCount =
     (messageByTask.get("untracked") || []).length +
     (stepByTask.get("untracked") || []).length +
     (approvalByTask.get("untracked") || []).length +
     (artifactByTask.get("untracked") || []).length +
-    (verificationByTask.get("untracked") || []).length;
+    (eventByTask.get("untracked") || []).length;
 
   if (untrackedCount > 0) {
-    buildTurn("untracked", {
-      id: "untracked",
-      status: "completed",
-    });
+    buildTurn("untracked", null);
   }
 
   return turns;
