@@ -5,23 +5,69 @@
 // webserver processes are not guaranteed to be torn down on cancellation. This
 // script does the work explicitly:
 //   1. picks free API + web ports (or honors E2E_API_PORT / E2E_WEB_PORT)
-//   2. writes them into .env.e2e so the Next dev server proxies /api correctly
+//   2. writes them into web/.env.e2e so the Next dev server proxies /api
 //   3. starts the FastAPI backend with LLM_PROVIDER=local_test + a temp DB
 //   4. starts the Next dev server on the chosen web port
 //   5. waits for both to be healthy, then verifies the backend really is the
 //      local_test provider before handing control to Playwright
-//   6. terminates both child processes (job object / process group) on exit
+//   6. terminates this run's own process trees, then deletes only the resources
+//      it created (generated DB + .env.e2e)
 //
-// A fixed temp DB path (E2E_DB_PATH or data/e2e-<pid>.db) guarantees tests
-// never touch data/e2e.db and never reuse a developer's running server.
+// Resource ownership — this script deletes ONLY what it created, and only after
+// its children have exited:
+//   - generatedDb: true when the DB path was auto-derived (data/e2e-<pid>.db);
+//     deleted on exit with -wal/-shm. A user-supplied E2E_DB_PATH is never
+//     deleted.
+//   - envFileOwned: true only when web/.env.e2e did not exist at launch. When it
+//     did exist, its prior contents are restored on exit instead of deleted.
 
 import { spawn } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(__dirname, "..", "..");
+const envFilePath = path.resolve(webDir, ".env.e2e");
+
+const IS_WIN = process.platform === "win32";
+
+// A temp DB path (E2E_DB_PATH or data/e2e-<pid>.db) guarantees tests never
+// touch data/e2e.db and never reuse a developer's running server.
+const generatedDb = !process.env.E2E_DB_PATH;
+const dbPath = process.env.E2E_DB_PATH
+  ? path.resolve(process.env.E2E_DB_PATH)
+  : path.resolve(__dirname, "..", "data", `e2e-${process.pid}.db`);
+
+// If web/.env.e2e already existed, capture it now and restore on exit. Only a
+// file we created ourselves is deleted outright. A pre-existing file we cannot
+// read is fatal — continuing would overwrite bytes we could never restore.
+const envFileOwned = !existsSync(envFilePath);
+const envFilePrior = envFileOwned ? null : safeRead(envFilePath);
+if (!envFileOwned && envFilePrior === null) {
+  console.error(`[e2e] cannot read pre-existing ${envFilePath}; refusing to overwrite`);
+  process.exit(1);
+}
+
+let shuttingDown = false;
+
+// Track only the processes this run started. Kill decisions never scan process
+// names or otherwise touch processes we did not record.
+const childPids = new Map();
+function trackChild(child) {
+  childPids.set(child.pid, child);
+  child.on("exit", () => childPids.delete(child.pid));
+}
+
+function safeRead(p) {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return null;
+  }
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -48,6 +94,153 @@ async function waitFor(url, timeoutMs) {
   throw new Error(`Timed out waiting for ${url}`);
 }
 
+// On Windows, .cmd shims (npm/npx) can't be spawned by their bare path (Node
+// EINVAL) and Node 24's shell:true can't launch them either. Spawning through
+// cmd.exe with the full argv list (not a flattened string) preserves args.
+// python spawns directly for a clean process tree.
+function spawnCmd(cmd, args, opts) {
+  if (IS_WIN && /\.(cmd|exe)$/i.test(cmd)) {
+    return spawn(
+      process.env.COMSPEC || "cmd.exe",
+      ["/d", "/s", "/c", cmd, ...args],
+      { windowsHide: true, ...opts },
+    );
+  }
+  return spawn(cmd, args, { windowsHide: true, ...opts });
+}
+
+// Run taskkill against a recorded PID's descendant tree and await completion.
+function taskkillTree(pid) {
+  return new Promise((resolve) => {
+    const killer = spawn(
+      "taskkill",
+      ["/pid", String(pid), "/T", "/F"],
+      { windowsHide: true, stdio: "ignore" },
+    );
+    killer.on("exit", () => resolve());
+    killer.on("error", () => resolve());
+    // Bounded so shutdown can never hang on a wedged taskkill.
+    setTimeout(() => {
+      try {
+        killer.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      resolve();
+    }, 10_000).unref();
+  });
+}
+
+// Wait for a child (and its tree, since the root cmd/npm shim has already been
+// reaped) to fully disappear. The recorded child process object only signals
+// the shim's exit; the actual server grandchildren are killed by taskkill and
+// must be awaited separately.
+function waitForExit(child, timeoutMs) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    child.once("exit", finish);
+    setTimeout(finish, timeoutMs).unref();
+  });
+}
+
+// Stop one recorded child. On Windows: taskkill the tree while the root PID is
+// still alive, then await both the shim's exit and the tree's cleanup. We never
+// taskkill after reaping the parent — doing so loses the PID->tree walk.
+async function stopChild(child) {
+  if (!child?.pid) return;
+  if (IS_WIN) {
+    await taskkillTree(child.pid);
+  } else {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* already gone */
+    }
+  }
+  await waitForExit(child, 15_000);
+}
+
+// Delete only what this run created, and only after children have exited (so the
+// SQLite/uvicorn file handles are released and the Windows lock is free). Every
+// failure is collected and rethrown so the runner can fail the suite rather than
+// silently swallowing a cleanup error.
+function cleanupGenerated() {
+  const failures = [];
+  if (generatedDb) {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const p = `${dbPath}${suffix}`;
+      if (existsSync(p)) {
+        try {
+          rmSync(p, { force: true });
+        } catch (err) {
+          failures.push(`${p}: ${err.message}`);
+        }
+      }
+    }
+  }
+  if (envFileOwned) {
+    if (existsSync(envFilePath)) {
+      try {
+        rmSync(envFilePath, { force: true });
+      } catch (err) {
+        failures.push(`${envFilePath}: ${err.message}`);
+      }
+    }
+  } else if (envFilePrior !== null) {
+    try {
+      writeFileSync(envFilePath, envFilePrior);
+    } catch (err) {
+      failures.push(`restore ${envFilePath}: ${err.message}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`cleanup failed: ${failures.join("; ")}`);
+  }
+}
+
+async function shutdown(code) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  const children = [...childPids.values()];
+  await Promise.all(children.map((child) => stopChild(child)));
+
+  try {
+    cleanupGenerated();
+  } catch (err) {
+    console.error(`[e2e] ${err.message}`);
+    if (!code || code === 0) code = 1;
+  }
+
+  // Don't process.exit — let the event loop drain naturally so any pending
+  // stdio/exit handlers finish. Set the code so the shell sees the result.
+  process.exitCode = code;
+}
+
+// Exit-code decision as a pure function so the rule is unit-testable. A server
+// child exiting at all while the runner is still going — even code 0 — is a
+// crash, because the run depends on it staying alive until Playwright finishes.
+// Only Playwright's own exit (handled separately) is a normal shutdown.
+export function serverExitCode(code) {
+  return code === null || code === 0 ? 1 : code;
+}
+
+// A child exiting before Playwright finishes is a crash, not a normal shutdown,
+// and must fail the run rather than hang. This covers non-zero *and* code-0
+// exits; Playwright's own process is wired with its own exit handler.
+function onUnexpectedExit(child) {
+  child.on("exit", (code, signal) => {
+    if (shuttingDown) return;
+    void shutdown(serverExitCode(code));
+  });
+}
+
 async function main() {
   const apiPort = process.env.E2E_API_PORT
     ? Number(process.env.E2E_API_PORT)
@@ -56,16 +249,10 @@ async function main() {
     ? Number(process.env.E2E_WEB_PORT)
     : await freePort();
 
-  const dbPath =
-    process.env.E2E_DB_PATH ||
-    path.resolve(__dirname, "..", "data", `e2e-${process.pid}.db`);
-  if (existsSync(dbPath)) rmSync(dbPath);
+  if (generatedDb && existsSync(dbPath)) rmSync(dbPath, { force: true });
 
-  const repoRoot = path.resolve(__dirname, "..", "..");
-  // The Next dev server reads NEXT_PUBLIC_API_BASE to build its /api rewrite
-  // target. Point it at the isolated backend.
   writeFileSync(
-    path.resolve(__dirname, "..", ".env.e2e"),
+    envFilePath,
     `NEXT_PUBLIC_API_BASE=http://127.0.0.1:${apiPort}\n`,
   );
 
@@ -78,65 +265,45 @@ async function main() {
     CORS_ORIGINS: `http://127.0.0.1:${webPort},http://localhost:${webPort}`,
   };
 
-  const backend = spawn(
+  const backend = spawnCmd(
     "python",
     ["-m", "uvicorn", "api.main:app", "--host", "127.0.0.1", "--port", String(apiPort)],
-    { cwd: repoRoot, env: apiEnv, stdio: "inherit", windowsHide: true, shell: process.platform === "win32" },
+    { cwd: repoRoot, env: apiEnv, stdio: "inherit" },
   );
 
-  // On Windows npm is npm.cmd; spawn through the shell so the .cmd shim resolves.
-  // NEXT_PUBLIC_API_BASE must be in the process env (not just .env.e2e) so the
-  // Next rewrite targets the isolated backend rather than localhost:8000.
-  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-  const web = spawn(
+  const npmCmd = IS_WIN ? "npm.cmd" : "npm";
+  const web = spawnCmd(
     npmCmd,
     ["run", "dev", "--", "-p", String(webPort)],
     {
-      cwd: path.resolve(__dirname, ".."),
+      cwd: webDir,
       env: {
         ...process.env,
         PORT: String(webPort),
         NEXT_API_PROXY_TARGET: `http://127.0.0.1:${apiPort}`,
       },
       stdio: "inherit",
-      windowsHide: true,
-      shell: process.platform === "win32",
     },
   );
 
-  const children = [backend, web];
-
-  const shutdown = (code) => {
-    for (const child of children) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        /* already gone */
-      }
-    }
-    if (process.env.E2E_DB_PATH) {
-      // only clean the temp DB we created (never a user-supplied path)
-      if (existsSync(dbPath)) rmSync(dbPath);
-    }
-    process.exit(code);
-  };
-
-  process.on("SIGINT", () => shutdown(130));
-  process.on("SIGTERM", () => shutdown(0));
-  for (const child of children) {
-    child.on("exit", (code) => {
-      if (code !== null && code !== 0) {
-        // A server died unexpectedly; fail rather than hang Playwright.
-        shutdown(code ?? 1);
-      }
-    });
+  for (const child of [backend, web]) {
+    trackChild(child);
+    onUnexpectedExit(child);
   }
+
+  process.on("SIGINT", () => void shutdown(130));
+  process.on("SIGTERM", () => void shutdown(0));
+  process.on("uncaughtException", (err) => {
+    console.error("[e2e] uncaughtException:", err.message);
+    void shutdown(1);
+  });
+  process.on("unhandledRejection", (err) => {
+    console.error("[e2e] unhandledRejection:", err);
+    void shutdown(1);
+  });
 
   try {
     await waitFor(`http://127.0.0.1:${apiPort}/api/runs`, 30_000);
-    // Startup health check: confirm the backend really is the local_test
-    // provider (doc §1.9), so tests fail fast instead of silently running
-    // against a non-local_test provider with mismatched reply text.
     const health = await fetch(`http://127.0.0.1:${apiPort}/api/settings`);
     if (health.ok) {
       const body = await health.json();
@@ -153,12 +320,12 @@ async function main() {
     );
 
     // Delegate to Playwright with the picked ports.
-    const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
-    const pw = spawn(
+    const npxCmd = IS_WIN ? "npx.cmd" : "npx";
+    const pw = spawnCmd(
       npxCmd,
       ["playwright", "test", ...process.argv.slice(2)],
       {
-        cwd: path.resolve(__dirname, ".."),
+        cwd: webDir,
         env: {
           ...process.env,
           E2E_API_PORT: String(apiPort),
@@ -167,15 +334,18 @@ async function main() {
           E2E_WEB_URL: `http://127.0.0.1:${webPort}`,
         },
         stdio: "inherit",
-        windowsHide: true,
-        shell: process.platform === "win32",
       },
     );
-    pw.on("exit", (code) => shutdown(code ?? 0));
+    trackChild(pw);
+    pw.on("exit", (code) => void shutdown(code ?? 0));
   } catch (err) {
     console.error("[e2e] startup failed:", err.message);
-    shutdown(1);
+    void shutdown(1);
   }
 }
 
-main();
+// Only run the full lifecycle when invoked directly; vitest imports this file
+// just to unit-test serverExitCode, and must not spin up servers.
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1].replace(/\\/g, "/")}`).href) {
+  main();
+}

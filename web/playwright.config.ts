@@ -12,6 +12,9 @@ const webUrl = process.env.E2E_WEB_URL || "http://127.0.0.1:3100";
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
+  // Next's dev server compiles on first request; 4 workers keeps concurrent
+  // first-compile bursts from stalling page.goto past its timeout.
+  workers: 4,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: [["list"], ["html", { open: "never" }]],
