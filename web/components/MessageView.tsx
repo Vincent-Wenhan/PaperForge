@@ -1,7 +1,8 @@
 "use client";
 
 import { memo } from "react";
-import { Markdown } from "./Markdown";
+import { Markdown, WorkbenchLinkProvider } from "./Markdown";
+import type { WorkbenchTarget } from "@/lib/workbench/types";
 
 interface MessageViewProps {
   id?: string;
@@ -12,6 +13,7 @@ interface MessageViewProps {
   error?: string;
   toolCalls?: unknown[];
   toolCallId?: string;
+  onOpenWorkbench?: (target: WorkbenchTarget) => void;
 }
 
 function StreamingCaret() {
@@ -23,7 +25,7 @@ function StreamingCaret() {
   );
 }
 
-function MessageViewImpl({ role, content, streaming, failed, error, toolCalls }: MessageViewProps) {
+function MessageViewImpl({ role, content, streaming, failed, error, toolCalls, onOpenWorkbench }: MessageViewProps) {
   const isUser = role === "user";
 
   if (isUser) {
@@ -54,7 +56,9 @@ function MessageViewImpl({ role, content, streaming, failed, error, toolCalls }:
         data-streaming={streaming ? "true" : "false"}
       >
         <div className="text-sm prose prose-sm max-w-none">
-          <Markdown content={content || ""} />
+          <WorkbenchLinkProvider onOpenWorkbench={(t) => onOpenWorkbench?.({ tab: "code", filePath: t.filePath, line: t.line })}>
+            <Markdown content={content || ""} />
+          </WorkbenchLinkProvider>
           {streaming && <StreamingCaret />}
         </div>
         {toolCalls && toolCalls.length > 0 && (

@@ -119,6 +119,7 @@ export function ConversationPane({ onOpenWorkbench }: { onOpenWorkbench?: (targe
                   streaming={false}
                   failed={turn.userMessage.status === "failed"}
                   error={turn.userMessage.error ?? turn.userMessage.content}
+                  onOpenWorkbench={onOpenWorkbench ?? ((target) => openWorkbench(target))}
                   toolCalls={
                     Array.isArray(turn.userMessage.tool_calls)
                       ? turn.userMessage.tool_calls
@@ -148,6 +149,7 @@ export function ConversationPane({ onOpenWorkbench }: { onOpenWorkbench?: (targe
                       role={msg.role}
                       content={msg.content}
                       streaming={msg.streaming}
+                      onOpenWorkbench={onOpenWorkbench ?? ((target) => openWorkbench(target))}
                       toolCalls={
                         Array.isArray(msg.tool_calls) ? msg.tool_calls : undefined
                       }

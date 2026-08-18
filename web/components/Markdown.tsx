@@ -1,7 +1,15 @@
 "use client";
 
-import { memo, useState } from "react";
+import { createContext, memo, useContext, useState, cloneElement, Fragment } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+
+// Workspace-relative file path in prose: "src/app/page.tsx" or ".../page.tsx:42".
+const FILE_PATH_RE = /^([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})(?::(\d+))?$/;
+
+// Split a string into [(token, isPath)] so file-path tokens get clickified.
+function splitFilePaths(text: string): string[] {
+  return text.split(/(\s+)/).map((token) => token);
+}
 
 function CopyButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
@@ -52,7 +60,80 @@ function CodeBlock({ className, children, ...props }: { className?: string; chil
 
 const MarkdownComponents: Components = {
   code: CodeBlock as any,
+  p: ({ children, ...props }) => {
+    // Detect workspace-relative file paths (optionally with :line) inside
+    // plain paragraphs and render them as clickable Code targets.
+    return <Paragraph children={children} {...props} />;
+  },
 };
+
+function Paragraph({ children, ...props }: { children?: React.ReactNode } & Record<string, unknown>) {
+  const { onOpenWorkbench } = useWorkbenchLink();
+  const items = renderFileLinks(children, onOpenWorkbench);
+  return <p {...props}>{items}</p>;
+}
+
+// Split plain-text paragraph nodes on workspace-relative file paths like
+// "src/app/page.tsx" or "src/app/page.tsx:42"; leave every other token intact.
+function renderFileLinks(node: React.ReactNode, onOpen?: (t: { tab: "code"; filePath: string; line?: number }) => void): React.ReactNode {
+  if (node == null || typeof node === "boolean") return node;
+  if (typeof node === "string") {
+    const tokens = splitFilePaths(node);
+    return tokens.map((t, i) => {
+      const m = FILE_PATH_RE.exec(t);
+      if (m && onOpen) {
+        const filePath = m[1];
+        const line = m[2] ? parseInt(m[2], 10) : undefined;
+        return (
+          <button
+            key={i}
+            onClick={() => onOpen({ tab: "code", filePath, line })}
+            className="font-mono text-xs underline decoration-dotted underline-offset-2 hover:text-primary"
+            aria-label={`Open ${filePath}`}
+          >
+            {t}
+          </button>
+        );
+      }
+      return t;
+    });
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, i) => <Fragment key={i}>{renderFileLinks(child, onOpen)}</Fragment>);
+  }
+  if (typeof node === "object" && "props" in (node as any)) {
+    const element = node as React.ReactElement;
+    const children = (element.props as any)?.children;
+    if (children != null) {
+      return cloneElement(element as any, { ...(element.props as any), children: renderFileLinks(children, onOpen) });
+    }
+  }
+  return node;
+}
+
+interface WorkbenchLinkContextValue {
+  onOpenWorkbench?: (t: { tab: "code"; filePath: string; line?: number }) => void;
+}
+
+const WorkbenchLinkContext = createContext<WorkbenchLinkContextValue>({});
+
+export function WorkbenchLinkProvider({
+  children,
+  onOpenWorkbench,
+}: {
+  children: React.ReactNode;
+  onOpenWorkbench: (t: { tab: "code"; filePath: string; line?: number }) => void;
+}) {
+  return (
+    <WorkbenchLinkContext.Provider value={{ onOpenWorkbench }}>
+      {children}
+    </WorkbenchLinkContext.Provider>
+  );
+}
+
+function useWorkbenchLink() {
+  return useContext(WorkbenchLinkContext);
+}
 
 interface MarkdownProps {
   content: string;

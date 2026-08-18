@@ -3,7 +3,23 @@
 import { ArtifactCard } from "../ArtifactCard";
 import { EmptyState } from "../Skeleton";
 
-export function ArtifactsList({ artifacts }: { artifacts: any[] }) {
+import { useEffect, useRef } from "react";
+
+export function ArtifactsList({
+  artifacts,
+  selectedArtifactId,
+}: {
+  artifacts: any[];
+  selectedArtifactId?: string | null;
+}) {
+  const refs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    if (selectedArtifactId && refs.current[selectedArtifactId]) {
+      refs.current[selectedArtifactId]?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [selectedArtifactId]);
+
   if (!artifacts || artifacts.length === 0) {
     return (
       <EmptyState
@@ -16,13 +32,19 @@ export function ArtifactsList({ artifacts }: { artifacts: any[] }) {
   return (
     <div className="h-full overflow-y-auto p-3 space-y-2">
       {artifacts.map((artifact) => (
-        <ArtifactCard
+        <div
           key={artifact.id}
-          type={artifact.type}
-          path={artifact.path || ""}
-          artifactId={artifact.id}
-          data={artifact.data}
-        />
+          ref={(el) => {
+            refs.current[artifact.id] = el;
+          }}
+        >
+          <ArtifactCard
+            type={artifact.type}
+            path={artifact.path || ""}
+            artifactId={artifact.id}
+            data={artifact.data}
+          />
+        </div>
       ))}
     </div>
   );

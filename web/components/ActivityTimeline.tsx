@@ -135,6 +135,22 @@ function ToolRow({ item }: { item: Extract<ActivityItem, { kind: "tool" }> }) {
   );
 }
 
+function ChangeSetRow({ item, onOpen }: { item: Extract<ActivityItem, { kind: "changeSet" }>; onOpen?: (t: WorkbenchTarget) => void }) {
+  const source = item.source === "restore" ? "restore" : "user";
+  return (
+    <button
+      onClick={() => onOpen?.({ tab: "changes", revisionId: item.revisionId })}
+      className="w-full text-left flex items-center gap-2 text-xs py-0.5 px-1 rounded hover:bg-accent"
+    >
+      <span className="text-green-600">✦</span>
+      <span className="font-medium">{item.title}</span>
+      <span className="text-muted-foreground">
+        {source === "restore" ? "restored" : "edited"} · {item.fileCount} file{item.fileCount === 1 ? "" : "s"}
+      </span>
+    </button>
+  );
+}
+
 function Details({ label, value }: { label: string; value: unknown }) {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   return (
@@ -161,6 +177,7 @@ export function ActivityTimeline({
         if (item.type === "tool") return <ToolRow key={item.id + i} item={item} />;
         if (item.type === "step") return <StepRow key={item.id + i} item={item} />;
         if (item.type === "approval") return null; // rendered as ApprovalCard by the caller
+        if (item.type === "changeSet") return <ChangeSetRow key={item.id + i} item={item} onOpen={onOpen} />;
         return <SimpleKindRow key={item.id + i} item={item} onOpen={onOpen} />;
       })}
     </div>

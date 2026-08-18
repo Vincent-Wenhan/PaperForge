@@ -61,6 +61,16 @@ export type ActivityItem = {
       passed?: boolean;
       title: string;
     }
+  | {
+      type: "changeSet";
+      kind: "changeSet";
+      revisionId: string;
+      source: string;
+      fileCount: number;
+      additions: number;
+      deletions: number;
+      title: string;
+    }
 );
 
 export interface ConversationTurn {
@@ -261,6 +271,26 @@ function buildActivities(
           passed: typeof data.passed === "boolean" ? data.passed : undefined,
           title: "Verification complete",
           status: data.passed === false ? "failed" : "completed",
+          timestamp: eventTimestamp(event),
+        });
+        break;
+      }
+      case "artifact.updated": {
+        // §8.6 Change Set: a user/restore save emits artifact.updated with a
+        // revision_id. Project it as a compact change-set card.
+        const revisionId = typeof data.revision_id === "string" ? data.revision_id : undefined;
+        if (!revisionId) break;
+        items.push({
+          type: "changeSet",
+          kind: "changeSet",
+          id: `changeset:${revisionId}`,
+          revisionId,
+          source: typeof data.source === "string" ? data.source : "user",
+          fileCount: Array.isArray(data.changed_files) ? data.changed_files.length : 1,
+          additions: 0,
+          deletions: 0,
+          title: "Workspace updated",
+          status: "completed",
           timestamp: eventTimestamp(event),
         });
         break;
