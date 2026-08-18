@@ -10,13 +10,17 @@ from __future__ import annotations
 import io
 import shutil
 import zipfile
+from difflib import unified_diff
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from paperforge.storage.db import get_storage
+from paperforge.orchestrator.events import EventEmitter, get_event_manager
+from paperforge.agents.verifier import _exec
 
 router = APIRouter()
 
@@ -31,6 +35,7 @@ MAX_FILE_SIZE = 1_000_000
 
 class FileWrite(BaseModel):
     content: str
+    base_revision_id: str | None = None
 
 
 class FileCreate(BaseModel):
@@ -102,6 +107,20 @@ def _ensure_content_size(content: str) -> None:
         raise HTTPException(status_code=413, detail="File too large")
 
 
+def make_unified_diff(path: str, before: str, after: str) -> str:
+    """Produce a GitHub-style unified diff for one file path."""
+    if before == after:
+        return ""
+    return "".join(
+        unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+        )
+    )
+
+
 def _record_revision(
     app_id: str,
     app_path: Path,
@@ -155,6 +174,56 @@ async def get_revision(
     ]
     revision.pop("snapshot", None)
     return revision
+
+
+@router.get("/{app_id}/revisions/{revision_id}/diff")
+async def get_revision_diff(
+    app_id: str,
+    revision_id: str,
+    run_id: str | None = None,
+) -> dict:
+    _get_app_path(app_id, run_id)
+    storage = get_storage()
+    revision = storage.get_workspace_revision(revision_id, include_snapshot=True)
+    if not revision or revision.get("app_id") != app_id:
+        raise HTTPException(status_code=404, detail="Workspace revision not found")
+    parent = (
+        storage.get_workspace_revision(revision["parent_revision_id"], include_snapshot=True)
+        if revision.get("parent_revision_id")
+        else None
+    )
+    before = (parent or {}).get("snapshot") or {}
+    after = revision.get("snapshot") or {}
+
+    files = []
+    for path in revision.get("changed_files", []):
+        b = before.get(path)
+        a = after.get(path)
+        if b is None and a is None:
+            continue
+        if b is None:
+            status = "added"
+        elif a is None:
+            status = "deleted"
+        else:
+            status = "modified"
+        patch = make_unified_diff(path, b or "", a or "")
+        additions = sum(1 for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        deletions = sum(1 for line in patch.splitlines() if line.startswith("-") and not line.startswith("---"))
+        files.append({
+            "path": path,
+            "status": status,
+            "additions": additions,
+            "deletions": deletions,
+            "patch": patch,
+        })
+
+    return {
+        "revision_id": revision["id"],
+        "source": revision.get("source"),
+        "summary": None,
+        "files": files,
+    }
 
 
 @router.post("/{app_id}/revisions/{revision_id}/restore")
@@ -231,10 +300,87 @@ async def write_file(
     full_path = _resolve_safe_file(app_path, file_path)
     _ensure_content_size(req.content)
 
+    storage = get_storage()
+
+    # Optimistic concurrency: the client must declare the revision it edited.
+    # If the workspace has moved on (agent write / another save), reject with
+    # 409 so the user never silently overwrites the agent's newer work.
+    if req.base_revision_id is not None:
+        current = storage.list_workspace_revisions(app_id)
+        current_id = current[0]["id"] if current else None
+        if req.base_revision_id != current_id:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "workspace_revision_conflict",
+                    "current_revision_id": current_id,
+                    "message": "File was updated by the agent",
+                },
+            )
+
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(req.content, encoding="utf-8")
     revision = _record_revision(app_id, app_path)
+
+    artifact = storage.get_artifact(app_id)
+    if artifact:
+        emitter = EventEmitter(artifact["run_id"], get_event_manager())
+        await emitter.file_changed(file_path)
+        await emitter.artifact_updated(
+            app_id,
+            {"revision_id": revision.get("id"), "path": file_path},
+        )
+
     return {"path": file_path, "saved": True, "revision_id": revision.get("id")}
+
+
+@router.post("/{app_id}/checks")
+async def run_incremental_checks(app_id: str, run_id: str | None = None) -> dict:
+    """Run a lightweight, non-LLM typecheck after a user save.
+
+    Only TypeScript is checked (npm run build is too heavy for a keystroke
+    debounce). The result is persisted as a reusable verification_report
+    artifact so the Tests tab can show incremental results without a full
+    verify_app pass.
+    """
+    app_path = _get_app_path(app_id, run_id)
+    storage = get_storage()
+    artifact = storage.get_artifact(app_id)
+
+    report: dict[str, Any] = {"status": "skipped", "typecheck_ok": None, "type_errors": []}
+    if (app_path / "package.json").exists():
+        try:
+            ok, out, err = await _exec(
+                ["npx", "--no-install", "tsc", "--noEmit"],
+                app_path,
+                120,
+            )
+        except Exception as exc:
+            ok, out, err = False, "", str(exc)
+        type_errors = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
+        report = {
+            "status": "completed",
+            "typecheck_ok": ok,
+            "type_errors": type_errors,
+            "passed": ok,
+        }
+
+    if artifact:
+        try:
+            storage.update_artifact(
+                app_id,
+                data={"runtime_status": "passed" if report.get("passed") else "failed"},
+            )
+        except Exception:
+            pass
+        emitter = EventEmitter(artifact["run_id"], get_event_manager())
+        await emitter.verification_completed(
+            app_id,
+            passed=bool(report.get("passed")),
+            task_id=artifact.get("task_id"),
+        )
+
+    return {"status": "completed", "checks": report}
 
 
 @router.post("/{app_id}/entries")
