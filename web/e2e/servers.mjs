@@ -319,6 +319,15 @@ async function main() {
       `[e2e] API=http://127.0.0.1:${apiPort} WEB=http://127.0.0.1:${webPort} DB=${dbPath}`,
     );
 
+    // Next's dev server compiles on first request, so the backend is usually
+    // healthy well before the web server is. Waiting here keeps the first
+    // page.goto from racing a still-booting web server (ERR_CONNECTION_REFUSED
+    // on 127.0.0.1:webPort). waitFor rejects on connect errors and non-OK
+    // responses, so compilation and 5xx keep polling until HTTP success.
+    const webBase = `http://127.0.0.1:${webPort}`;
+    await waitFor(`${webBase}/`, 60_000);
+    console.log(`[e2e] web-ready ${webBase}`);
+
     // Delegate to Playwright with the picked ports.
     const npxCmd = IS_WIN ? "npx.cmd" : "npx";
     const pw = spawnCmd(
