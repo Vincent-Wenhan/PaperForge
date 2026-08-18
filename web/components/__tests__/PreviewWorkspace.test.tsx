@@ -24,6 +24,7 @@ vi.mock("@/lib/api", () => ({
 
 vi.mock("@monaco-editor/react", () => ({
   default: () => <div data-testid="monaco-editor">editor</div>,
+  loader: { config: () => {} },
 }));
 
 import { PreviewPanel } from "../PreviewPanel";

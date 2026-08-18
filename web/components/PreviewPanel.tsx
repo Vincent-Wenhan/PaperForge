@@ -1,16 +1,21 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
-import { api, ApiError } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
 import { useToast } from "@/lib/toast";
 import { ConsoleLogs } from "./ConsoleLogs";
-import { CodeEditor, buildNestedTree } from "./workbench/CodeEditor";
+import { CodeEditor } from "./workbench/CodeEditor";
 import { PreviewFrame } from "./workbench/PreviewFrame";
 import { ChangesList } from "./workbench/ChangesList";
 import { TestsTab } from "./workbench/TestsTab";
 import { ArtifactsList } from "./workbench/ArtifactsList";
-import type { EditorTab, TreeNode } from "./workbench/types";
+import { ConflictDialog } from "./workbench/ConflictDialog";
+import { requestReveal } from "./workbench/CodeEditor";
+import { useWorkspace } from "@/lib/workbench/useWorkspace";
+import { useEditorTabs } from "@/lib/workbench/useEditorTabs";
+import { usePreview } from "@/lib/workbench/usePreview";
+import type { WorkbenchTarget } from "@/lib/workbench/types";
 
 type Tab = "preview" | "code" | "changes" | "tests" | "artifacts" | "logs";
 
@@ -30,8 +35,14 @@ const SANDBOX_STATUS_LABEL: Record<string, string> = {
   error: "Error",
 };
 
-// ponytail: tracked on the component, not a module-level singleton, so a
-// remount starts a clean countdown and no cross-test state leaks.
+const TAB_BY_TARGET: Record<WorkbenchTarget["tab"], Tab> = {
+  preview: "preview",
+  code: "code",
+  changes: "changes",
+  tests: "tests",
+  artifacts: "artifacts",
+};
+
 export function PreviewPanel() {
   const currentRun = useAppStore((s) => s.currentRun);
   const sandbox = useAppStore((s) => s.sandbox);
@@ -40,231 +51,126 @@ export function PreviewPanel() {
   const events = useAppStore((s) => s.events);
   const appArtifactId = artifacts.find((artifact) => artifact.type === "nextjs_app")?.id;
   const workbenchRequest = useAppStore((s) => s.workbenchRequest);
+  const openWorkbench = useAppStore((s) => s.openWorkbench);
   const { toast } = useToast();
 
   const [activeTab, setActiveTab] = useState<Tab>("preview");
-  const [tree, setTree] = useState<TreeNode[]>([]);
-  const [tabs, setTabs] = useState<EditorTab[]>([]);
-  const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
-  const [revisionId, setRevisionId] = useState<string | null>(null);
-  const [lastSavedRevisionId, setLastSavedRevisionId] = useState<string | null>(null);
-  const previousAppId = useRef<string | undefined>(appArtifactId);
-  const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [changesRevisionId, setChangesRevisionId] = useState<string | null>(null);
+  const [changesFilePath, setChangesFilePath] = useState<string | null>(null);
+  const [testsArtifactId, setTestsArtifactId] = useState<string | null>(null);
+  const [artifactsArtifactId, setArtifactsArtifactId] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
-  // Track each open tab's base revision so saves can carry a precondition.
-  const baseRevisionByPath = useRef<Map<string, string | null>>(new Map());
-
-  // Discard editor state when the workspace identity changes so stale tab
-  // content can never be saved into a different workspace revision.
-  useEffect(() => {
-    if (previousAppId.current && previousAppId.current !== appArtifactId) {
-      setTabs([]);
-      setActiveTabPath(null);
-      setRevisionId(null);
-      baseRevisionByPath.current.clear();
-    }
-    previousAppId.current = appArtifactId;
-  }, [appArtifactId]);
-
-  // Load the current head revision id for the app artifact.
-  useEffect(() => {
-    if (!appArtifactId) return;
-    let active = true;
-    api.listAppRevisions(appArtifactId, currentRun?.id)
-      .then((resp) => {
-        if (active) setRevisionId((resp.revisions?.[0]?.id as string) ?? null);
-      })
-      .catch(() => {
-        if (active) setRevisionId(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [appArtifactId, currentRun?.id, lastSavedRevisionId]);
-
-  const openFile = useCallback(
-    async (path: string) => {
-      if (!sandbox && !appArtifactId) return;
-      const existing = tabs.find((t) => t.path === path);
-      if (existing) {
-        setActiveTabPath(path);
-        return;
-      }
-      try {
-        const resp = appArtifactId
-          ? await api.readAppFile(appArtifactId, path, currentRun?.id)
-          : await api.readFile(sandbox!.id, path);
-        const newTab: EditorTab = {
-          path,
-          content: resp.content,
-          dirty: false,
-          saveState: "saved",
-          workspaceId: appArtifactId ?? undefined,
-        };
-        baseRevisionByPath.current.set(path, revisionId);
-        setTabs((prev) => [...prev, newTab]);
-        setActiveTabPath(path);
-      } catch (err) {
-        toast({ title: "Open file failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-      }
-    },
-    [sandbox, appArtifactId, currentRun?.id, tabs, revisionId, toast],
+  const { tree, currentRevisionId, refreshTree, treeError } = useWorkspace(
+    appArtifactId,
+    currentRun?.id,
+    0,
   );
 
-  // External navigation (workbenchRequest) — switch to the target tab and, for
-  // file targets, open the file in the editor.
+  const {
+    tabs,
+    activeTabPath,
+    setActiveTabPath,
+    conflict,
+    setConflict,
+    revealLine,
+    openFile,
+    openFileAtLine,
+    reloadFile,
+    closeTab,
+    updateTabContent,
+    saveFile,
+    saveFileForced,
+    reloadAllTabs,
+    resetBaseRevisions,
+  } = useEditorTabs(appArtifactId, currentRun?.id, sandbox, currentRevisionId);
+
+  const { scheduleIncrementalCheck, refreshPreview, previewNonce } = usePreview(
+    appArtifactId,
+    currentRun?.id,
+    currentRevisionId,
+  );
+
+  const targetSeqRef = useRef<number | null>(null);
+
+  // Consume workbenchRequest: switch tab and carry context fields.
   useEffect(() => {
     if (!workbenchRequest) return;
-    const target = workbenchRequest.target;
-    const map: Record<string, Tab> = { preview: "preview", code: "code", changes: "changes", tests: "tests", artifacts: "artifacts" };
-    const tab = map[target.tab] ?? "preview";
-    setActiveTab(tab);
-    if (target.tab === "code" && target.filePath && openFile) {
-      void openFile(target.filePath);
-    }
-  }, [workbenchRequest, openFile]);
-
-  // Load the file tree via app artifact or running sandbox.
-  useEffect(() => {
-    let active = true;
-    if (appArtifactId) {
-      api.listAppTree(appArtifactId, currentRun?.id)
-        .then((resp) => {
-          if (active) setTree(buildNestedTree(resp.tree || []));
-        })
-        .catch(() => {
-          if (active) {
-            setTree([]);
-            toast({ title: "Workspace unavailable", description: "Could not load the app file tree.", variant: "error" });
-          }
-        });
-      return () => {
-        active = false;
-      };
-    }
-    if (!sandbox) {
-      setTree([]);
-      return;
-    }
-    api.getFileTree(sandbox.id)
-      .then((resp) => {
-        if (!active) return;
-        setTree(buildNestedTree(resp.tree || []));
-      })
-      .catch(() => {
-        if (active) {
-          setTree([]);
-          toast({ title: "Workspace unavailable", description: "Could not load the sandbox file tree.", variant: "error" });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [appArtifactId, currentRun?.id, sandbox?.id, toast]);
-
-  const refreshTree = useCallback(async () => {
-    if (appArtifactId) {
-      try {
-        const resp = await api.listAppTree(appArtifactId, currentRun?.id);
-        setTree(buildNestedTree(resp.tree || []));
-      } catch (err) {
-        toast({ title: "Refresh failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+    const { target, seq } = workbenchRequest;
+    if (targetSeqRef.current === seq) return;
+    targetSeqRef.current = seq;
+    setActiveTab(TAB_BY_TARGET[target.tab]);
+    if (target.tab === "code" && "filePath" in target && target.filePath) {
+      const line = "line" in target ? target.line : undefined;
+      requestReveal(target.filePath, line);
+      const existing = tabs.find((t) => t.path === target.filePath);
+      if (existing) {
+        setActiveTabPath(target.filePath);
+        if (line != null) void openFileAtLine(target.filePath, line);
+      } else {
+        void openFileAtLine(target.filePath, line);
       }
-      return;
     }
-    if (!sandbox?.id) return;
-    try {
-      const resp = await api.getFileTree(sandbox.id);
-      setTree(buildNestedTree(resp.tree || []));
-    } catch (err) {
-      toast({ title: "Refresh failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+    if (target.tab === "changes") {
+      if ("revisionId" in target && target.revisionId) setChangesRevisionId(target.revisionId);
+      if ("filePath" in target && target.filePath) setChangesFilePath(target.filePath);
     }
-  }, [appArtifactId, currentRun?.id, sandbox?.id, toast]);
+    if (target.tab === "tests" && "artifactId" in target && target.artifactId) {
+      setTestsArtifactId(target.artifactId);
+    }
+    if (target.tab === "artifacts" && "artifactId" in target && target.artifactId) {
+      setArtifactsArtifactId(target.artifactId);
+    }
+  }, [workbenchRequest, tabs, openFileAtLine]);
 
-  const scheduleIncrementalCheck = useCallback(() => {
-    if (!appArtifactId) return;
-    if (checkTimer.current) clearTimeout(checkTimer.current);
-    // ponytail: 500ms debounce is the one allowed setTimeout per the spec —
-    // it coalesces rapid keystroke-saves into a single typecheck.
-    checkTimer.current = setTimeout(() => {
-      void api.runAppChecks(appArtifactId, currentRun?.id).catch(() => {
-        /* incremental check is best-effort */
-      });
-    }, 500);
-  }, [appArtifactId, currentRun?.id]);
-
-  useEffect(() => () => {
-    if (checkTimer.current) clearTimeout(checkTimer.current);
-  }, []);
-
-  const saveFile = useCallback(
+  // Wire save → incremental check (the only path that triggers a typecheck).
+  const handleSave = useCallback(
     async (path: string) => {
-      if (!sandbox && !appArtifactId) return;
-      const tab = tabs.find((t) => t.path === path);
-      if (!tab) return;
-      if (tab.workspaceId && tab.workspaceId !== appArtifactId) {
-        toast({
-          title: "Workspace changed",
-          description: "This tab belongs to an older workspace revision. Re-open the file to edit the current one.",
-          variant: "error",
-        });
-        return;
-      }
-      const baseRevisionId = baseRevisionByPath.current.get(path) ?? undefined;
-      setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
+      await saveFile(path);
+      if (!conflict) scheduleIncrementalCheck();
+    },
+    [saveFile, scheduleIncrementalCheck],
+  );
+
+  // Conflict dialog actions.
+  const handleViewDiff = useCallback(() => {
+    if (!conflict) return;
+    openWorkbench({ tab: "changes", revisionId: conflict.currentRevisionId ?? undefined, filePath: conflict.path });
+    setActiveTab("changes");
+    setConflict(null);
+  }, [conflict, openWorkbench, setConflict]);
+
+  const handleForce = useCallback(async () => {
+    if (!conflict) return;
+    await saveFileForced(conflict.path);
+    scheduleIncrementalCheck();
+  }, [conflict, saveFileForced, scheduleIncrementalCheck]);
+
+  const handleReload = useCallback(async () => {
+    if (!conflict) return;
+    await reloadFile(conflict.path);
+  }, [conflict, reloadFile]);
+
+  // Restore a revision from the Changes list and sync every workbench view.
+  const handleRestore = useCallback(
+    async (revisionId: string, targetAppId: string) => {
+      setRestoring(true);
       try {
-        if (appArtifactId) {
-          const resp = await api.writeAppFile(appArtifactId, path, tab.content, currentRun?.id, baseRevisionId);
-          const nextRev = resp.revision_id ?? null;
-          baseRevisionByPath.current.set(path, nextRev);
-          setLastSavedRevisionId(nextRev);
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
-          scheduleIncrementalCheck();
-        } else {
-          await api.writeFile(sandbox!.id, path, tab.content);
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
-        }
+        const resp = await api.restoreAppRevision(targetAppId, revisionId, currentRun?.id);
+        toast({ title: "Checkpoint restored", variant: "success" });
+        await refreshTree();
+        await reloadAllTabs();
+        resetBaseRevisions(resp.current_revision_id ?? null);
+        setChangesRevisionId(resp.current_revision_id ?? null);
+        refreshPreview();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409 && err.code === "workspace_revision_conflict") {
-          const currentRev = (err.payload as { current_revision_id?: string } | undefined)?.current_revision_id;
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
-          toast({
-            title: "File was updated by the agent",
-            description: currentRev
-              ? "Reload the file to see the agent's latest version before editing."
-              : "The workspace changed. Reload the file to continue.",
-            variant: "error",
-          });
-        } else {
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
-          toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-        }
+        toast({ title: "Restore failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+      } finally {
+        setRestoring(false);
       }
     },
-    [sandbox, appArtifactId, currentRun?.id, tabs, toast, scheduleIncrementalCheck],
+    [currentRun?.id, refreshTree, reloadAllTabs, resetBaseRevisions, refreshPreview, toast],
   );
-
-  const closeTab = useCallback(
-    (path: string) => {
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.path === path);
-        const filtered = prev.filter((t) => t.path !== path);
-        if (activeTabPath === path) {
-          const newIdx = Math.min(idx, filtered.length - 1);
-          setActiveTabPath(filtered[newIdx]?.path ?? null);
-        }
-        return filtered;
-      });
-      baseRevisionByPath.current.delete(path);
-    },
-    [activeTabPath],
-  );
-
-  const updateTabContent = useCallback((path: string, content: string) => {
-    setTabs((prev) =>
-      prev.map((t) => (t.path === path ? { ...t, content, dirty: true, saveState: "saved" } : t)),
-    );
-  }, []);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
@@ -307,29 +213,58 @@ export function PreviewPanel() {
       </div>
 
       <div className="flex-1 overflow-hidden">
-        {activeTab === "preview" && <PreviewFrame sandbox={sandbox} preview={preview} />}
+        {activeTab === "preview" && (
+          <PreviewFrame sandbox={sandbox} preview={preview} refreshNonce={previewNonce.current} />
+        )}
         {activeTab === "code" && (
           <CodeEditor
             tree={tree}
             tabs={tabs}
             activeTabPath={activeTabPath}
             sandbox={sandbox}
+            treeError={treeError}
+            revealLine={revealLine}
             onOpenFile={openFile}
             onCloseTab={closeTab}
-            onSaveFile={saveFile}
+            onSaveFile={handleSave}
             onContentChange={updateTabContent}
             onRefreshTree={refreshTree}
           />
         )}
         {activeTab === "changes" && (
-          <ChangesList appArtifactId={appArtifactId} runId={currentRun?.id} events={events} />
+          <ChangesList
+            appArtifactId={appArtifactId}
+            runId={currentRun?.id}
+            selectedRevisionId={changesRevisionId}
+            selectedFilePath={changesFilePath}
+            onRestore={handleRestore}
+            restoring={restoring}
+            onSelectRevision={setChangesRevisionId}
+          />
         )}
         {activeTab === "tests" && (
-          <TestsTab artifacts={artifacts} sandbox={sandbox} preview={preview} />
+          <TestsTab
+            artifacts={artifacts}
+            sandbox={sandbox}
+            preview={preview}
+            selectedArtifactId={testsArtifactId}
+          />
         )}
-        {activeTab === "artifacts" && <ArtifactsList artifacts={artifacts} />}
+        {activeTab === "artifacts" && (
+          <ArtifactsList artifacts={artifacts} selectedArtifactId={artifactsArtifactId} />
+        )}
         {activeTab === "logs" && <ConsoleLogs sandboxId={sandbox?.id} />}
       </div>
+
+      {conflict && (
+        <ConflictDialog
+          conflict={conflict}
+          onViewDiff={handleViewDiff}
+          onReload={handleReload}
+          onForce={handleForce}
+          onDismiss={() => setConflict(null)}
+        />
+      )}
     </div>
   );
 }

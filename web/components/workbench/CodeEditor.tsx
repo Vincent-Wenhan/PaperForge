@@ -5,17 +5,32 @@ import { useEffect, useState } from "react";
 import { EmptyState } from "../Skeleton";
 import { useTheme } from "@/lib/useTheme";
 import { EditorTab, TreeNode } from "./types";
+import { loader } from "@monaco-editor/react";
+
+// Monaco's default loader pulls the editor runtime from jsdelivr; self-host the
+// bundled copy (web/public/monaco-editor) instead so the editor works offline
+// and behind a CDN-blocking proxy.
+loader.config({ paths: { vs: "/monaco-editor/min/vs" } });
 
 const MonacoEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
   ssr: false,
   loading: () => <div className="p-4 text-muted-foreground">Loading editor...</div>,
 });
 
+// The last path+line requested for reveal, so a re-mount (restore reload) still
+// repositions the editor. Cleared once consumed so stale requests don't repeat.
+let pendingReveal: { path: string; line: number } | null = null;
+export function requestReveal(path: string, line?: number) {
+  if (line != null) pendingReveal = { path, line };
+}
+
 export function CodeEditor({
   tree,
   tabs,
   activeTabPath,
   sandbox,
+  treeError,
+  revealLine,
   onOpenFile,
   onCloseTab,
   onSaveFile,
@@ -26,6 +41,8 @@ export function CodeEditor({
   tabs: EditorTab[];
   activeTabPath: string | null;
   sandbox?: any;
+  treeError?: boolean;
+  revealLine?: number | null;
   onOpenFile: (path: string) => void;
   onCloseTab: (path: string) => void;
   onSaveFile: (path: string) => void;
@@ -78,6 +95,11 @@ export function CodeEditor({
           onToggleDir={toggleDir}
           onSelectFile={onOpenFile}
         />
+        {treeError && tree.length === 0 && (
+          <div className="px-2 py-1 text-xs text-muted-foreground">
+            Workspace unavailable
+          </div>
+        )}
       </div>
 
       <div className="flex-1 flex flex-col">
@@ -129,6 +151,15 @@ export function CodeEditor({
             onChange={(value) => onContentChange(activeTab.path, value || "")}
             onMount={(editor) => {
               editor.addCommand(2048 | 49, () => onSaveFile(activeTab.path));
+              let targetLine: number | null = revealLine ?? null;
+              if (pendingReveal && pendingReveal.path === activeTab.path) {
+                targetLine = pendingReveal.line;
+                pendingReveal = null;
+              }
+              if (targetLine != null) {
+                editor.revealLineInCenter(targetLine);
+                editor.setPosition({ lineNumber: targetLine, column: 1 });
+              }
             }}
             theme={theme === "dark" ? "vs-dark" : "vs-light"}
             options={{

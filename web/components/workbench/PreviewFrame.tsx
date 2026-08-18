@@ -6,7 +6,7 @@ import { useAppStore, type Sandbox } from "@/lib/store";
 import { EmptyState } from "../Skeleton";
 import { useToast } from "@/lib/toast";
 
-export function PreviewFrame({ sandbox, preview }: { sandbox?: any; preview?: any }) {
+export function PreviewFrame({ sandbox, preview, refreshNonce = 0 }: { sandbox?: any; preview?: any; refreshNonce?: number }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [viewport, setViewport] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const { toast } = useToast();
@@ -17,6 +17,8 @@ export function PreviewFrame({ sandbox, preview }: { sandbox?: any; preview?: an
     preview?.preview_url
     ?? sandbox?.preview_url
     ?? (sandbox?.id ? api.getPreviewUrl(sandbox.id) : null);
+
+  const srcWithNonce = previewSrc && refreshNonce ? `${previewSrc}${previewSrc.includes("?") ? "&" : "?"}__n=${refreshNonce}` : previewSrc;
 
   const handleRefresh = () => {
     if (iframeRef.current) {
@@ -125,7 +127,7 @@ export function PreviewFrame({ sandbox, preview }: { sandbox?: any; preview?: an
       <div className="flex-1 overflow-hidden flex justify-center bg-muted/20">
         <iframe
           ref={iframeRef}
-          src={previewSrc ?? ""}
+          src={srcWithNonce ?? ""}
           className="border-0 transition-all"
           style={{ width: viewportWidth, height: "100%" }}
           title="Preview"

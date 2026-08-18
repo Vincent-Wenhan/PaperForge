@@ -308,21 +308,23 @@ export const api = {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return getJson(`/api/apps/${appId}/tree${query}`);
   },
-  readAppFile: async (appId: string, path: string, runId?: string): Promise<{ path: string; content: string }> => {
+  readAppFile: async (appId: string, path: string, runId?: string): Promise<{ path: string; content: string; current_revision_id?: string | null }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return getJson(`/api/apps/${appId}/files/${path}${query}`);
+    return getJson<{ path: string; content: string; current_revision_id?: string | null }>(`/api/apps/${appId}/files/${path}${query}`);
   },
   writeAppFile: async (
     appId: string,
     path: string,
     content: string,
     runId?: string,
-    baseRevisionId?: string,
+    baseRevisionId?: string | null,
+    force?: boolean,
   ): Promise<{ path: string; saved: boolean; revision_id?: string }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return putJson(`/api/apps/${appId}/files/${path}${query}`, {
       content,
-      ...(baseRevisionId ? { base_revision_id: baseRevisionId } : {}),
+      base_revision_id: baseRevisionId ?? null,
+      force: force ?? false,
     });
   },
   createAppEntry: async (
@@ -368,11 +370,12 @@ export const api = {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return getJson(`/api/apps/${appId}/revisions/${revisionId}/diff${query}`);
   },
-  runAppChecks: async (appId: string, runId?: string): Promise<Record<string, unknown>> => {
+  runAppChecks: async (appId: string, runId?: string, revisionId?: string | null): Promise<Record<string, unknown>> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return postJson(`/api/apps/${appId}/checks${query}`, {});
+    return postJson(`/api/apps/${appId}/checks${query}`, { revision_id: revisionId ?? null });
   },
-  restoreAppRevision: async (appId: string, revisionId: string, runId?: string): Promise<{ restored: boolean; revision_id?: string }> => {    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+  restoreAppRevision: async (appId: string, revisionId: string, runId?: string): Promise<{ restored: boolean; revision_id?: string; source_revision_id?: string; current_revision_id?: string; changed_files?: string[] }> => {
+    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return postJson(`/api/apps/${appId}/revisions/${revisionId}/restore${query}`, {});
   },
 

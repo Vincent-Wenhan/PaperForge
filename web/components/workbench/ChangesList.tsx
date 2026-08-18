@@ -4,22 +4,31 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { EmptyState } from "../Skeleton";
 import { useToast } from "@/lib/toast";
+import type { Revision, RevisionFile } from "@/lib/workbench/types";
 
 export function ChangesList({
   appArtifactId,
   runId,
-  events,
+  selectedRevisionId,
+  selectedFilePath,
+  onRestore,
+  restoring,
+  onSelectRevision,
 }: {
   appArtifactId?: string;
   runId?: string;
-  events: any[];
+  selectedRevisionId?: string | null;
+  selectedFilePath?: string | null;
+  onRestore?: (revisionId: string, targetAppId: string) => void;
+  restoring?: boolean;
+  onSelectRevision?: (revisionId: string) => void;
 }) {
-  const [revisions, setRevisions] = useState<any[]>([]);
+  const [revisions, setRevisions] = useState<Revision[]>([]);
 
   const reload = () => {
     if (!appArtifactId) return;
     api.listAppRevisions(appArtifactId, runId)
-      .then((response) => setRevisions(response.revisions || []))
+      .then((response) => setRevisions((response.revisions || []) as Revision[]))
       .catch(() => setRevisions([]));
   };
 
@@ -31,27 +40,7 @@ export function ChangesList({
     reload();
   }, [appArtifactId, runId]);
 
-  if (revisions.length > 0) {
-    return (
-      <div className="h-full overflow-y-auto p-3 space-y-3">
-        {revisions.map((revision) => (
-          <RevisionRow
-            key={revision.id}
-            revision={revision}
-            appArtifactId={appArtifactId!}
-            runId={runId}
-            onRestored={reload}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  const toolEvents = events.filter(
-    (e) => e.type === "tool.call" || e.type === "tool.result"
-  );
-
-  if (toolEvents.length === 0) {
+  if (revisions.length === 0) {
     return (
       <EmptyState
         icon="📝"
@@ -62,42 +51,21 @@ export function ChangesList({
   }
 
   return (
-    <div className="h-full overflow-y-auto p-3 space-y-2">
-      <div className="text-xs text-muted-foreground mb-2">
-        {toolEvents.length} agent action{toolEvents.length === 1 ? "" : "s"}
-      </div>
-      {toolEvents
-        .slice()
-        .reverse()
-        .map((event, idx) => {
-          const isCall = event.type === "tool.call";
-          const name = event.data?.name || event.data?.tool || "tool";
-          return (
-            <div
-              key={idx}
-              className="border border-border rounded p-2 text-xs"
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-mono font-medium">{name}</span>
-                <span className="text-muted-foreground">
-                  {isCall ? "started" : "completed"}
-                </span>
-              </div>
-              {event.data?.args && (
-                <pre className="text-xs overflow-x-auto bg-muted/30 p-2 rounded">
-                  {JSON.stringify(event.data.args, null, 2)}
-                </pre>
-              )}
-              {event.data?.result && (
-                <pre className="text-xs overflow-x-auto bg-muted/30 p-2 rounded mt-1 max-h-32 overflow-y-auto">
-                  {typeof event.data.result === "string"
-                    ? event.data.result
-                    : JSON.stringify(event.data.result, null, 2)}
-                </pre>
-              )}
-            </div>
-          );
-        })}
+    <div className="h-full overflow-y-auto p-3 space-y-3">
+      {revisions.map((revision) => (
+        <RevisionRow
+          key={revision.id}
+          revision={revision}
+          appArtifactId={appArtifactId!}
+          runId={runId}
+          onRestored={reload}
+          autoOpen={selectedRevisionId === revision.id}
+          selectedFilePath={selectedFilePath ?? undefined}
+          onRestore={onRestore}
+          restoring={restoring}
+          onSelectRevision={onSelectRevision}
+        />
+      ))}
     </div>
   );
 }
@@ -107,47 +75,89 @@ function RevisionRow({
   appArtifactId,
   runId,
   onRestored,
+  autoOpen,
+  selectedFilePath,
+  onRestore,
+  restoring,
+  onSelectRevision,
 }: {
-  revision: any;
+  revision: Revision;
   appArtifactId: string;
   runId?: string;
   onRestored: () => void;
+  autoOpen?: boolean;
+  selectedFilePath?: string;
+  onRestore?: (revisionId: string, targetAppId: string) => void;
+  restoring?: boolean;
+  onSelectRevision?: (revisionId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [files, setFiles] = useState<any[]>([]);
+  const [files, setFiles] = useState<RevisionFile[]>([]);
+  const [pendingDirty, setPendingDirty] = useState(false);
   const { toast } = useToast();
-  const loadDiff = async () => {
-    if (expanded) {
-      setExpanded(false);
-      return;
-    }
-    if (files.length === 0) {
-      try {
-        const detail = await api.getAppRevisionDiff(appArtifactId, revision.id, runId);
-        const revisionFiles = (detail.files as any[]) || [];
-        setFiles(revisionFiles);
-      } catch (err) {
-        toast({ title: "Could not load changes", description: err instanceof Error ? err.message : String(err), variant: "error" });
-        return;
+
+  useEffect(() => {
+    if (autoOpen) {
+      setExpanded(true);
+      onSelectRevision?.(revision.id);
+      if (files.length === 0) {
+        void loadDiff();
       }
     }
-    setExpanded(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpen, revision.id]);
+
+  const loadDiff = async () => {
+    if (files.length > 0) return;
+    try {
+      const detail = await api.getAppRevisionDiff(appArtifactId, revision.id, runId);
+      setFiles((detail.files as unknown as RevisionFile[]) || []);
+    } catch (err) {
+      toast({ title: "Could not load changes", description: err instanceof Error ? err.message : String(err), variant: "error" });
+    }
   };
+
+  const toggle = () => {
+    if (!expanded && files.length === 0) {
+      void loadDiff();
+    }
+    setExpanded((v) => !v);
+  };
+
+  const totals = files.reduce(
+    (acc, f) => ({ additions: acc.additions + (f.additions || 0), deletions: acc.deletions + (f.deletions || 0) }),
+    { additions: 0, deletions: 0 },
+  );
+
   const restore = async () => {
     try {
       await api.restoreAppRevision(appArtifactId, revision.id, runId);
       toast({ title: "Checkpoint restored", variant: "success" });
       onRestored();
+      onRestore?.(revision.id, appArtifactId);
+      setPendingDirty(false);
     } catch (err) {
       toast({ title: "Restore failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
     }
   };
+
+  const confirmRestore = () => {
+    setPendingDirty(true);
+  };
+
   return (
-    <div className="border border-border rounded p-2 text-xs">
-      <button onClick={loadDiff} className="w-full text-left">
+    <div
+      className="border border-border rounded p-2 text-xs"
+      data-revision-id={revision.id}
+    >
+      <button onClick={toggle} className="w-full text-left" aria-expanded={expanded}>
         <div className="flex items-center justify-between">
           <span className="font-medium">{revision.source} revision</span>
-          <span className="text-muted-foreground">{revision.changed_files?.length || 0} files</span>
+          <span className="text-muted-foreground">
+            {(revision.changed_files?.length || 0)} files
+            {totals.additions > 0 && <span className="text-green-600"> +{totals.additions}</span>}
+            {totals.deletions > 0 && <span className="text-red-600"> −{totals.deletions}</span>}
+          </span>
         </div>
         <div className="text-muted-foreground mt-1">{revision.created_at}</div>
       </button>
@@ -155,7 +165,11 @@ function RevisionRow({
         <div className="mt-2 border-t border-border pt-2 space-y-2">
           <ul className="space-y-1">
             {files.map((file) => (
-              <li key={file.path}>
+              <li
+                key={file.path}
+                data-file-path={file.path}
+                className={selectedFilePath === file.path ? "bg-accent rounded" : ""}
+              >
                 <span className="font-mono">
                   <span className={file.status === "added" ? "text-green-600" : file.status === "deleted" ? "text-red-600" : "text-amber-600"}>
                     {file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M"}
@@ -169,9 +183,30 @@ function RevisionRow({
               </li>
             ))}
           </ul>
-          <button onClick={restore} className="px-2 py-1 border border-border rounded hover:bg-accent">
-            Restore checkpoint
-          </button>
+          {pendingDirty ? (
+            <div className="flex items-center gap-2">
+              <span className="text-amber-600">Restore will discard unsaved editor changes. Continue?</span>
+              <button
+                onClick={restore}
+                disabled={restoring}
+                className="px-2 py-1 border border-border rounded hover:bg-accent"
+                aria-label="Confirm restore"
+              >
+                Restore
+              </button>
+              <button
+                onClick={() => setPendingDirty(false)}
+                className="px-2 py-1 border border-border rounded hover:bg-accent"
+                aria-label="Cancel restore"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button onClick={confirmRestore} disabled={restoring} className="px-2 py-1 border border-border rounded hover:bg-accent">
+              Restore checkpoint
+            </button>
+          )}
         </div>
       )}
     </div>
