@@ -28,6 +28,8 @@ format and cursor semantics.
 | `artifact.created` / `artifact.updated` | `artifact_id`, ... | workbench peek |
 | `sandbox.started` / `sandbox.error` | — | sandbox lifecycle |
 | `preview.ready` | `sandbox_id`, `preview_url` | auto-open workbench |
+| `file.created` / `file.changed` | `path` | peek/open changes tab for the file |
+| `verification.completed` | `report_id`, `passed` | open tests tab |
 | `sandbox.log.delta` | `sandbox_id`, `stream`, `text` | incremental log |
 | `stream.gap` | — | force rehydrate |
 

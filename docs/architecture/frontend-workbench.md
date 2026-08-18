@@ -17,7 +17,8 @@ pinned, `preview.ready` no longer force-opens it (doc 16.3).
 (see `web/lib/run-events.ts`):
 
 - `preview.ready` → `open` (unless pinned).
-- `artifact.created` / `file.changed` → `closed` becomes `peek`.
+- `artifact.created` / `file.changed` / `file.created` → `closed` becomes `peek`.
+- `verification.completed` → `closed` becomes `peek`.
 
 ## State
 

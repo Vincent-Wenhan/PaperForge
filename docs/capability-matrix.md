@@ -46,6 +46,16 @@
 | Monaco 代码编辑 + 文件树 | `mock-tested` | `web/components/__tests__/FileRenameDelete.test.tsx` · `PreviewWorkspace.test.tsx` |
 | 审批卡片（HITL） | `mock-tested` | `tests/unit/test_approval_policy.py` · `tests/test_approvals_api.py` · `tests/test_approval_checkpoint.py` |
 
+## Workbench 修改闭环（PR-4）
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 统一上下文打开（WorkbenchTarget / openWorkbench） | `mock-tested` | `web/lib/__tests__/run-events.test.ts` |
+| 真实 revision unified diff | `mock-tested` | `tests/test_workbench_conflict_diff.py` |
+| 乐观并发保护（409 conflict / base_revision_id） | `mock-tested` | `tests/test_workbench_conflict_diff.py` |
+| 保存后增量 typecheck（500ms debounce） | `wired` | `api/routes/apps.py` · `web/components/PreviewPanel.tsx` |
+| revision restore 全量刷新 | `wired` | `api/routes/apps.py` restore endpoint |
+
 ## 沙箱 / 预览
 
 | 能力 | 状态 | 证据 |
