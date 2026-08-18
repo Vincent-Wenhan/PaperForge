@@ -216,7 +216,17 @@ class Storage:
             d.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.Lock()
+        # Serializes an entire workspace mutation (precondition check + file
+        # write + snapshot + revision insert) so two concurrent saves of the
+        # same app never interleave into a torn state.
+        self._workspace_lock = threading.Lock()
         self._init_db()
+
+    @contextmanager
+    def workspace_mutation(self) -> Iterator[None]:
+        """Hold the per-process workspace lock across a save/restore mutation."""
+        with self._workspace_lock:
+            yield
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -1195,6 +1205,81 @@ class Storage:
                 (app_id,),
             ).fetchall()
         return [self._decode_workspace_revision(dict(row)) for row in rows]
+
+    def head_workspace_revision(self, app_id: str) -> str | None:
+        """Return the newest revision id for an app, or None when empty."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM workspace_revisions WHERE app_id = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (app_id,),
+            ).fetchone()
+            return row["id"] if row else None
+
+    def save_workspace_revision(
+        self,
+        run_id: str,
+        app_id: str,
+        source: str,
+        app_path: str | Path,
+        *,
+        parent_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Snapshot the workspace and record a revision in one critical section.
+
+        Unlike the individual ``create_workspace_revision`` (which a caller can
+        interleave with its own writes), this must run while the caller holds
+        the workspace mutation lock so precondition-check, file write, snapshot
+        and revision insert are atomic with respect to any concurrent save.
+        """
+        current = self._snapshot_workspace(Path(app_path).resolve())
+        if parent_revision_id is None:
+            previous = self.list_workspace_revisions(app_id)
+            parent_revision_id = previous[0]["id"] if previous else None
+        parent_snapshot: dict[str, str] = {}
+        if parent_revision_id:
+            parent = self.get_workspace_revision(parent_revision_id, include_snapshot=True)
+            parent_snapshot = (parent or {}).get("snapshot") or {}
+
+        changed_files = sorted(
+            path
+            for path in set(current) | set(parent_snapshot)
+            if current.get(path) != parent_snapshot.get(path)
+        )
+        revision_id = f"rev_{uuid.uuid4().hex[:10]}"
+        snapshot_path = self.workspace_revisions_dir / f"{revision_id}.json"
+        snapshot_path.write_text(
+            json.dumps(current, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        now = datetime.utcnow().isoformat()
+        with self._lock, self._conn() as conn:
+            conn.execute(
+                """INSERT INTO workspace_revisions
+                   (id, run_id, app_id, parent_revision_id, source,
+                    changed_files, snapshot_path, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    revision_id,
+                    run_id,
+                    app_id,
+                    parent_revision_id,
+                    source,
+                    json.dumps(changed_files, ensure_ascii=False),
+                    str(snapshot_path),
+                    now,
+                ),
+            )
+        return {
+            "id": revision_id,
+            "revision_id": revision_id,
+            "run_id": run_id,
+            "app_id": app_id,
+            "parent_revision_id": parent_revision_id,
+            "source": source,
+            "changed_files": changed_files,
+            "created_at": now,
+        }
 
     def get_workspace_revision(
         self,

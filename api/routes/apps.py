@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import io
 import shutil
+import time
 import zipfile
+from datetime import datetime
 from difflib import unified_diff
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from paperforge.storage.db import get_storage
 from paperforge.orchestrator.events import EventEmitter, get_event_manager
@@ -35,7 +37,12 @@ MAX_FILE_SIZE = 1_000_000
 
 class FileWrite(BaseModel):
     content: str
-    base_revision_id: str | None = None
+    base_revision_id: str | None = Field(...)
+    force: bool = False
+
+
+class CheckRequest(BaseModel):
+    revision_id: str | None = None
 
 
 class FileCreate(BaseModel):
@@ -124,21 +131,22 @@ def make_unified_diff(path: str, before: str, after: str) -> str:
 def _record_revision(
     app_id: str,
     app_path: Path,
-    source: str = "user_edit",
+    source: str = "user",
 ) -> dict:
     storage = get_storage()
     artifact = storage.get_artifact(app_id)
     if not artifact:
         return {}
-    try:
-        return storage.create_workspace_revision(
-            run_id=artifact["run_id"],
-            app_id=app_id,
-            source=source,
-            app_path=app_path,
-        )
-    except OSError:
-        return {}
+    return storage.create_workspace_revision(
+        run_id=artifact["run_id"],
+        app_id=app_id,
+        source=source,
+        app_path=app_path,
+    )
+
+
+def current_head_revision_id(app_id: str) -> str | None:
+    return get_storage().head_workspace_revision(app_id)
 
 
 @router.get("/{app_id}/revisions")
@@ -240,16 +248,41 @@ async def restore_revision(
     if run_id is not None and revision.get("run_id") != run_id:
         raise HTTPException(status_code=403, detail="Workspace revision does not belong to this run")
 
-    try:
-        storage.restore_workspace_revision(revision_id, app_path)
-    except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail=f"Could not restore workspace revision: {exc}") from exc
+    import asyncio
 
-    restored = _record_revision(app_id, app_path, source="restore")
+    def mutate() -> dict:
+        try:
+            storage.restore_workspace_revision(revision_id, app_path)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=f"Could not restore workspace revision: {exc}") from exc
+
+        restored = storage.create_workspace_revision(
+            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
+            app_id=app_id,
+            source="restore",
+            app_path=app_path,
+        )
+        return restored
+
+    with storage.workspace_mutation():
+        restored = await asyncio.to_thread(mutate)
+
+    artifact = storage.get_artifact(app_id)
+    if artifact:
+        emitter = EventEmitter(artifact["run_id"], get_event_manager())
+        for path in restored.get("changed_files", []):
+            await emitter.file_changed(path)
+        await emitter.artifact_updated(
+            app_id,
+            {"revision_id": restored.get("id"), "source": "restore"},
+        )
+
     return {
         "restored": True,
         "source_revision_id": revision_id,
         "revision_id": restored.get("id"),
+        "current_revision_id": restored.get("id"),
+        "changed_files": restored.get("changed_files", []),
     }
 
 
@@ -286,7 +319,11 @@ async def read_file(app_id: str, file_path: str, run_id: str | None = None) -> d
     if full_path.stat().st_size > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="File too large")
 
-    return {"path": file_path, "content": full_path.read_text(encoding="utf-8")}
+    return {
+        "path": file_path,
+        "content": full_path.read_text(encoding="utf-8"),
+        "current_revision_id": current_head_revision_id(app_id),
+    }
 
 
 @router.put("/{app_id}/files/{file_path:path}")
@@ -302,25 +339,41 @@ async def write_file(
 
     storage = get_storage()
 
-    # Optimistic concurrency: the client must declare the revision it edited.
-    # If the workspace has moved on (agent write / another save), reject with
-    # 409 so the user never silently overwrites the agent's newer work.
-    if req.base_revision_id is not None:
-        current = storage.list_workspace_revisions(app_id)
-        current_id = current[0]["id"] if current else None
-        if req.base_revision_id != current_id:
+    # One per-process critical section covers read-current + compare-precondition
+    # + write + snapshot + revision insert, so two saves on the same base
+    # revision resolve to exactly one success and one 409.
+    import asyncio
+
+    def mutate() -> dict:
+        current_id = storage.head_workspace_revision(app_id)
+        # Precondition: null is legal only when there is no revision yet, or
+        # when force is set. A stale explicit id always conflicts.
+        if not req.force and req.base_revision_id != current_id:
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "workspace_revision_conflict",
                     "current_revision_id": current_id,
+                    "base_revision_id": req.base_revision_id,
                     "message": "File was updated by the agent",
                 },
             )
 
-    full_path.parent.mkdir(parents=True, exist_ok=True)
-    full_path.write_text(req.content, encoding="utf-8")
-    revision = _record_revision(app_id, app_path)
+        full_path.parent.mkdir(parents=True, exist_ok=True)
+        full_path.write_text(req.content, encoding="utf-8")
+
+        # Snapshot + revision insert must succeed or the save must not be
+        # reported; create_workspace_revision raises OSError on failure.
+        revision = storage.create_workspace_revision(
+            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
+            app_id=app_id,
+            source="user",
+            app_path=app_path,
+        )
+        return revision
+
+    with storage.workspace_mutation():
+        revision = await asyncio.to_thread(mutate)
 
     artifact = storage.get_artifact(app_id)
     if artifact:
@@ -328,59 +381,156 @@ async def write_file(
         await emitter.file_changed(file_path)
         await emitter.artifact_updated(
             app_id,
-            {"revision_id": revision.get("id"), "path": file_path},
+            {"revision_id": revision.get("id"), "path": file_path, "source": "user"},
         )
 
     return {"path": file_path, "saved": True, "revision_id": revision.get("id")}
 
 
 @router.post("/{app_id}/checks")
-async def run_incremental_checks(app_id: str, run_id: str | None = None) -> dict:
+async def run_incremental_checks(
+    app_id: str,
+    req: CheckRequest,
+    run_id: str | None = None,
+) -> dict:
     """Run a lightweight, non-LLM typecheck after a user save.
 
     Only TypeScript is checked (npm run build is too heavy for a keystroke
     debounce). The result is persisted as a reusable verification_report
-    artifact so the Tests tab can show incremental results without a full
-    verify_app pass.
+    artifact scoped to a revision so the Tests tab can show incremental
+    results without a full verify_app pass.
     """
+    import time
+
     app_path = _get_app_path(app_id, run_id)
     storage = get_storage()
     artifact = storage.get_artifact(app_id)
+    run = artifact.get("run_id") if artifact else (run_id or None)
 
-    report: dict[str, Any] = {"status": "skipped", "typecheck_ok": None, "type_errors": []}
+    if req.revision_id is not None:
+        revision = storage.get_workspace_revision(req.revision_id)
+        if not revision or revision.get("app_id") != app_id:
+            raise HTTPException(status_code=404, detail="Workspace revision not found")
+        if run_id is not None and revision.get("run_id") != run_id:
+            raise HTTPException(status_code=403, detail="Workspace revision does not belong to this run")
+
+    # Eagerly persist a running marker so the Tests tab reflects the check even
+    # on a reload mid-run. The head id is captured here; any later result is
+    # scoped to this revision (a late result for an older revision never
+    # overwrites a newer one because each check owns its own artifact id).
+    head_id = storage.head_workspace_revision(app_id)
+    if req.revision_id is None:
+        req.revision_id = head_id
+
+    started_at = datetime.utcnow().isoformat()
+    report_id = storage.save_artifact(
+        run,
+        "verification_report",
+        {
+            "revision_id": req.revision_id,
+            "status": "running",
+            "checks": [],
+            "passed": None,
+            "exit_code": None,
+            "duration": None,
+            "stdout": "",
+            "stderr": "",
+            "started_at": started_at,
+            "completed_at": None,
+            "kind": "incremental",
+        },
+        task_id=artifact.get("task_id") if artifact else None,
+    )
+
+    emitter = EventEmitter(run, get_event_manager())
+    await emitter.verification_started(report_id, req.revision_id, task_id=artifact.get("task_id") if artifact else None)
+    saved = storage.get_artifact(report_id)
+    await emitter.artifact_created(
+        "verification_report",
+        saved.get("path") if saved else report_id,
+        report_id,
+    )
+
+    status = "passed"
+    checks: list[dict[str, Any]] = []
+    passed = True
+    exit_code: int | None = None
+    stdout = ""
+    stderr = ""
+    duration: float | None = None
+
     if (app_path / "package.json").exists():
+        t0 = time.monotonic()
         try:
             ok, out, err = await _exec(
                 ["npx", "--no-install", "tsc", "--noEmit"],
                 app_path,
                 120,
             )
+            duration = round(time.monotonic() - t0, 3)
+            stdout = (out or "")[:20000]
+            stderr = (err or "")[:20000]
+            passed = ok
+            exit_code = 0 if ok else 1
+            status = "passed" if ok else "failed"
+            type_errors = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
+            checks = [
+                {
+                    "id": "typecheck",
+                    "label": "Type check",
+                    "status": "passed" if ok else "failed",
+                    "detail": f"{len(type_errors)} type error(s)" if not ok else "No type errors",
+                }
+            ]
         except Exception as exc:
-            ok, out, err = False, "", str(exc)
-        type_errors = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
-        report = {
-            "status": "completed",
-            "typecheck_ok": ok,
-            "type_errors": type_errors,
-            "passed": ok,
-        }
+            duration = round(time.monotonic() - t0, 3)
+            passed = False
+            exit_code = -1
+            status = "timeout"
+            stderr = str(exc)[:20000]
+            checks = [
+                {
+                    "id": "typecheck",
+                    "label": "Type check",
+                    "status": "failed",
+                    "detail": "Type check timed out or errored",
+                }
+            ]
+    else:
+        status = "skipped"
+        passed = None
 
-    if artifact:
-        try:
-            storage.update_artifact(
-                app_id,
-                data={"runtime_status": "passed" if report.get("passed") else "failed"},
-            )
-        except Exception:
-            pass
-        emitter = EventEmitter(artifact["run_id"], get_event_manager())
-        await emitter.verification_completed(
-            app_id,
-            passed=bool(report.get("passed")),
-            task_id=artifact.get("task_id"),
-        )
+    completed_at = datetime.utcnow().isoformat()
+    report = {
+        "revision_id": req.revision_id,
+        "status": status,
+        "checks": checks,
+        "passed": passed,
+        "exit_code": exit_code,
+        "duration": duration,
+        "stdout": stdout,
+        "stderr": stderr,
+        "started_at": started_at,
+        "completed_at": completed_at,
+        "kind": "incremental",
+    }
+    try:
+        storage.update_artifact(report_id, data=report)
+    except Exception:
+        raise
 
-    return {"status": "completed", "checks": report}
+    await emitter.artifact_updated(
+        report_id,
+        {"revision_id": req.revision_id, "status": status, "passed": passed},
+    )
+    await emitter.verification_completed(
+        report_id,
+        passed=bool(passed),
+        revision_id=req.revision_id,
+        task_id=artifact.get("task_id") if artifact else None,
+    )
+
+    return {"status": status, "report_id": report_id, "checks": report}
 
 
 @router.post("/{app_id}/entries")

@@ -27,7 +27,7 @@ def test_app_workspace_checks_run_ownership_and_input_size(storage):
 
     oversized = client.put(
         f"/api/apps/{artifact_id}/files/app/page.tsx",
-        json={"content": "x" * (MAX_FILE_SIZE + 1)},
+        json={"content": "x" * (MAX_FILE_SIZE + 1), "base_revision_id": None},
         params={"run_id": "run_app_a"},
     )
     assert oversized.status_code == 413

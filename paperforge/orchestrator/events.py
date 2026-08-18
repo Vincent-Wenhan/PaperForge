@@ -170,15 +170,28 @@ class EventEmitter:
     async def file_created(self, path: str) -> None:
         await self.emit("file.created", {"path": path})
 
+    async def verification_started(
+        self,
+        report_id: str,
+        revision_id: str | None = None,
+        task_id: str | None = None,
+    ) -> None:
+        await self.emit(
+            "verification.started",
+            {"report_id": report_id, "revision_id": revision_id},
+            task_id=task_id,
+        )
+
     async def verification_completed(
         self,
         report_id: str,
         passed: bool,
         task_id: str | None = None,
+        revision_id: str | None = None,
     ) -> None:
         await self.emit(
             "verification.completed",
-            {"report_id": report_id, "passed": passed},
+            {"report_id": report_id, "passed": passed, "revision_id": revision_id},
             task_id=task_id,
         )
 

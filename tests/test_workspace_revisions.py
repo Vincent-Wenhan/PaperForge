@@ -97,3 +97,43 @@ def test_artifact_payload_updates_in_place(storage):
     assert updated["data"]["runtime_status"] == "passed"
     assert updated["metadata"]["source"] == "sandbox"
     assert updated["version"] == 2
+
+
+def test_run_incremental_checks_persists_revision_scoped_report(storage):
+    from api.routes.apps import run_incremental_checks
+    from api.routes.apps import CheckRequest
+    import asyncio
+
+    run = storage.create_run("run_incr", "Incremental", status="active")
+    app_path = storage.apps_dir / "app_incr"
+    (app_path / "app").mkdir(parents=True)
+    (app_path / "app" / "page.tsx").write_text("export default function Page() { return 1; }", encoding="utf-8")
+    app_id = storage.save_artifact("run_incr", "nextjs_app", {"app_path": str(app_path)}, {"app_path": str(app_path)})
+    first = storage.create_workspace_revision("run_incr", app_id, "generator", app_path)
+
+    report = asyncio.run(run_incremental_checks(app_id, CheckRequest(revision_id=first["id"]), "run_incr"))
+    assert report["report_id"]
+    saved = storage.get_artifact(report["report_id"])
+    assert saved["data"]["kind"] == "incremental"
+    assert saved["data"]["revision_id"] == first["id"]
+    assert saved["data"]["status"] in {"passed", "failed", "timeout", "skipped"}
+
+
+def test_incremental_check_rejects_stale_or_foreign_revision(storage):
+    from api.routes.apps import run_incremental_checks
+    from api.routes.apps import CheckRequest
+    import asyncio
+
+    run = storage.create_run("run_incr2", "Incremental2", status="active")
+    app_path = storage.apps_dir / "app_incr2"
+    (app_path / "app").mkdir(parents=True)
+    (app_path / "app" / "page.tsx").write_text("export default function Page() { return 1; }", encoding="utf-8")
+    app_id = storage.save_artifact("run_incr2", "nextjs_app", {"app_path": str(app_path)}, {"app_path": str(app_path)})
+
+    # No revision exists yet -> a foreign revision_id must 404 (not silently pass).
+    from fastapi import HTTPException
+    try:
+        asyncio.run(run_incremental_checks(app_id, CheckRequest(revision_id="rev_missing"), "run_incr2"))
+        assert False, "expected 404"
+    except HTTPException as exc:
+        assert exc.status_code == 404
