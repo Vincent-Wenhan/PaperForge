@@ -2094,11 +2094,11 @@ PR-8  performance, observability, docs
 
 ### 代码工作台
 
-- [ ] 聊天文件路径一键打开。
-- [ ] 展示真实 diff。
-- [ ] 用户编辑有冲突保护。
-- [ ] 保存后有增量验证。
-- [ ] revision restore 完整刷新。
+- [x] 聊天文件路径一键打开（含行号定位）。
+- [x] 展示真实 diff。
+- [x] 用户编辑有冲突保护。
+- [x] 保存后有增量验证（revision 作用域持久化）。
+- [x] revision restore 完整刷新（tree/编辑器/预览）。
 
 ### 会话与文献
 

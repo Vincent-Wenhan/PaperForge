@@ -53,8 +53,11 @@
 | 统一上下文打开（WorkbenchTarget / openWorkbench） | `mock-tested` | `web/lib/__tests__/run-events.test.ts` |
 | 真实 revision unified diff | `mock-tested` | `tests/test_workbench_conflict_diff.py` |
 | 乐观并发保护（409 conflict / base_revision_id） | `mock-tested` | `tests/test_workbench_conflict_diff.py` |
-| 保存后增量 typecheck（500ms debounce） | `wired` | `api/routes/apps.py` · `web/components/PreviewPanel.tsx` |
-| revision restore 全量刷新 | `wired` | `api/routes/apps.py` restore endpoint |
+| 保存后增量 typecheck（500ms debounce，revision 作用域持久化） | `mock-tested` | `tests/test_workspace_revisions.py` · `web/components/__tests__/ConflictAndRestore.test.tsx` |
+| revision restore 全量刷新（tree/editor/preview） | `mock-tested` | `tests/test_workspace_revisions.py` · `web/components/__tests__/ConflictAndRestore.test.tsx` |
+| 冲突 UI（查看差异/使用我的版本/重新载入） | `mock-tested` | `web/components/__tests__/ConflictAndRestore.test.tsx` |
+| Change Set 紧凑卡片投影 | `mock-tested` | `web/lib/__tests__/change-set-projection.test.ts` |
+| PreviewPanel 拆分（useWorkspace/useEditorTabs/usePreview） | `mock-tested` | `web/components/__tests__/ConflictAndRestore.test.tsx` |
 
 ## 沙箱 / 预览
 
