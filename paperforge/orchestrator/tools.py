@@ -733,6 +733,12 @@ async def handle_verify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     await ctx.emit.artifact_created("verification_report", str(ctx.storage.reports_dir), artifact_id)
 
     technical_ready = bool(report.get("technical_ready"))
+    await ctx.emit.verification_completed(
+        artifact_id,
+        passed=technical_ready,
+        task_id=ctx.task_id,
+    )
+
     preview_allowed = bool(report.get("preview_allowed"))
     product_ready = bool(report.get("product_ready"))
     return ToolResult(

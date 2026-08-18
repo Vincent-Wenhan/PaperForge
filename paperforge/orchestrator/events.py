@@ -164,6 +164,24 @@ class EventEmitter:
             {"sandbox_id": sandbox_id, "preview_url": preview_url},
         )
 
+    async def file_changed(self, path: str) -> None:
+        await self.emit("file.changed", {"path": path})
+
+    async def file_created(self, path: str) -> None:
+        await self.emit("file.created", {"path": path})
+
+    async def verification_completed(
+        self,
+        report_id: str,
+        passed: bool,
+        task_id: str | None = None,
+    ) -> None:
+        await self.emit(
+            "verification.completed",
+            {"report_id": report_id, "passed": passed},
+            task_id=task_id,
+        )
+
     async def task_created(self, task: dict[str, Any]) -> None:
         await self.emit(
             "task.created",
