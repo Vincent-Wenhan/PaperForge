@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 
 export interface Toast {
   id: string;
@@ -79,11 +79,14 @@ export function useToast() {
   const ctx = useContext(ToastContext);
   if (!ctx) {
     // Ponytail: graceful fallback if no provider — return no-op so UI doesn't crash.
-    return {
-      toast: () => "",
-      dismiss: () => {},
-      toasts: [] as Toast[],
-    };
+    return useMemo(
+      () => ({
+        toast: () => "",
+        dismiss: () => {},
+        toasts: [] as Toast[],
+      }),
+      [],
+    );
   }
   return ctx;
 }
