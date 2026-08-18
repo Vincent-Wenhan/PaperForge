@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import type { ConnectionState } from "./api";
 import type { PreviewState, Task } from "./contracts";
+import type { WorkbenchTarget } from "./workbench/types";
 
 export interface Message {
   id?: string;
@@ -171,8 +172,8 @@ interface AppState {
   updateArtifact: (artifact: Partial<Artifact> & Pick<Artifact, "id">) => void;
   updateRunStatus: (status: string) => void;
   setActiveTab: (tab: "preview" | "files" | "artifacts" | "console" | "verification") => void;
-  openWorkbench: (tab?: "preview" | "code" | "changes" | "tests" | "artifacts") => void;
-  workbenchRequest: { tab: "preview" | "code" | "changes" | "tests" | "artifacts"; seq: number } | null;
+  openWorkbench: (target?: WorkbenchTarget) => void;
+  workbenchRequest: { target: WorkbenchTarget; seq: number } | null;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setIsRunning: (running: boolean) => void;
@@ -409,11 +410,11 @@ export const useAppStore = create<AppState>((set) => ({
   updateRunStatus: (status) =>
     set((s) => (s.currentRun ? { currentRun: { ...s.currentRun, status } } : {})),
   setActiveTab: (tab) => set({ activeTab: tab }),
-  openWorkbench: (tab) =>
+  openWorkbench: (target) =>
     set((s) => ({
       workbenchMode: "open",
-      workbenchPinnedClosed: tab !== undefined ? false : s.workbenchPinnedClosed,
-      workbenchRequest: tab ? { tab, seq: Date.now() } : null,
+      workbenchPinnedClosed: target !== undefined ? false : s.workbenchPinnedClosed,
+      workbenchRequest: target ? { target, seq: Date.now() } : null,
     })),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),

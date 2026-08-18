@@ -123,7 +123,7 @@ function RevisionRow({
     }
     if (files.length === 0) {
       try {
-        const detail = await api.getAppRevision(appArtifactId, revision.id, runId);
+        const detail = await api.getAppRevisionDiff(appArtifactId, revision.id, runId);
         const revisionFiles = (detail.files as any[]) || [];
         setFiles(revisionFiles);
       } catch (err) {
@@ -155,10 +155,17 @@ function RevisionRow({
         <div className="mt-2 border-t border-border pt-2 space-y-2">
           <ul className="space-y-1">
             {files.map((file) => (
-              <li key={file.path} className="font-mono">
-                <span className={file.before == null ? "text-green-600" : file.after == null ? "text-red-600" : "text-amber-600"}>
-                  {file.before == null ? "A" : file.after == null ? "D" : "M"}
-                </span>{" "}{file.path}
+              <li key={file.path}>
+                <span className="font-mono">
+                  <span className={file.status === "added" ? "text-green-600" : file.status === "deleted" ? "text-red-600" : "text-amber-600"}>
+                    {file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M"}
+                  </span>{" "}{file.path}
+                  <span className="text-green-600"> +{file.additions ?? 0}</span>
+                  <span className="text-red-600"> −{file.deletions ?? 0}</span>
+                </span>
+                {file.patch && (
+                  <pre className="mt-1 text-xs overflow-x-auto bg-muted/30 p-2 rounded whitespace-pre-wrap">{file.patch}</pre>
+                )}
               </li>
             ))}
           </ul>

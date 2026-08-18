@@ -1,6 +1,9 @@
 import type { Task } from "./contracts";
 import type { AgentStep, Approval, Artifact, Message, Event } from "./store";
 import { normalizeEventTimestamp } from "./timestamps";
+import type { WorkbenchTarget } from "./workbench/types";
+
+export type { WorkbenchTarget } from "./workbench/types";
 
 // Unified conversation-turn projection (doc §7.1). Turns are derived purely
 // from durable entities (tasks/messages/steps/approvals/artifacts/events)
@@ -59,13 +62,6 @@ export type ActivityItem = {
       title: string;
     }
 );
-
-export type WorkbenchTarget =
-  | { tab: "artifacts" }
-  | { tab: "code"; filePath: string; line?: number }
-  | { tab: "changes"; filePath?: string }
-  | { tab: "preview" }
-  | { tab: "tests" };
 
 export interface ConversationTurn {
   id: string;

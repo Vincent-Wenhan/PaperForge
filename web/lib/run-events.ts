@@ -3,6 +3,7 @@ import { isKnownRunEvent } from "./api";
 import type { PreviewState, Task } from "./contracts";
 import { enqueueMessageDelta, flushMessageDeltas } from "./realtime/stream-buffer";
 import { useAppStore, type AgentStep, type Approval, type Event } from "./store";
+import type { WorkbenchTarget } from "./workbench/types";
 
 export type ApplyRunEventResult = "applied" | "ignored" | "duplicate" | "gap";
 
@@ -15,7 +16,8 @@ export function inferWorkbenchMode(
 ): "closed" | "peek" | "open" {
   if (pinnedClosed) return "closed";
   if (eventType === "preview.ready") return "open";
-  if (eventType === "artifact.created" || eventType === "file.changed") {
+  if (eventType === "verification.completed") return current === "closed" ? "peek" : current;
+  if (eventType === "artifact.created" || eventType === "file.changed" || eventType === "file.created") {
     return current === "closed" ? "peek" : current;
   }
   return current;
@@ -315,6 +317,17 @@ export function applyRunEvent(
         sandbox_id: data.sandbox_id,
         preview_url: data.preview_url || null,
       } satisfies PreviewState);
+      return "applied";
+    case "file.changed":
+    case "file.created":
+      // A changed file peeks the changes tab without forcing user intent.
+      if (data.path) {
+        const target: WorkbenchTarget = { tab: "changes", filePath: data.path };
+        store.openWorkbench(target);
+      }
+      return "applied";
+    case "verification.completed":
+      store.openWorkbench({ tab: "tests" });
       return "applied";
     case "stream.gap":
       return "gap";

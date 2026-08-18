@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { api, ApiError } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
-import { ConsoleLogs } from "./ConsoleLogs";
 import { useToast } from "@/lib/toast";
+import { ConsoleLogs } from "./ConsoleLogs";
 import { CodeEditor, buildNestedTree } from "./workbench/CodeEditor";
 import { PreviewFrame } from "./workbench/PreviewFrame";
 import { ChangesList } from "./workbench/ChangesList";
 import { TestsTab } from "./workbench/TestsTab";
 import { ArtifactsList } from "./workbench/ArtifactsList";
-import { EditorTab, TreeNode } from "./workbench/types";
+import type { EditorTab, TreeNode } from "./workbench/types";
 
 type Tab = "preview" | "code" | "changes" | "tests" | "artifacts" | "logs";
 
@@ -30,6 +30,8 @@ const SANDBOX_STATUS_LABEL: Record<string, string> = {
   error: "Error",
 };
 
+// ponytail: tracked on the component, not a module-level singleton, so a
+// remount starts a clean countdown and no cross-test state leaks.
 export function PreviewPanel() {
   const currentRun = useAppStore((s) => s.currentRun);
   const sandbox = useAppStore((s) => s.sandbox);
@@ -44,7 +46,13 @@ export function PreviewPanel() {
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [tabs, setTabs] = useState<EditorTab[]>([]);
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
+  const [revisionId, setRevisionId] = useState<string | null>(null);
+  const [lastSavedRevisionId, setLastSavedRevisionId] = useState<string | null>(null);
   const previousAppId = useRef<string | undefined>(appArtifactId);
+  const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Track each open tab's base revision so saves can carry a precondition.
+  const baseRevisionByPath = useRef<Map<string, string | null>>(new Map());
 
   // Discard editor state when the workspace identity changes so stale tab
   // content can never be saved into a different workspace revision.
@@ -52,24 +60,71 @@ export function PreviewPanel() {
     if (previousAppId.current && previousAppId.current !== appArtifactId) {
       setTabs([]);
       setActiveTabPath(null);
+      setRevisionId(null);
+      baseRevisionByPath.current.clear();
     }
     previousAppId.current = appArtifactId;
   }, [appArtifactId]);
 
-  // External navigation (e.g. activity timeline "Open" targets) switches the
-  // active workbench tab via a request with a monotonic seq to retrigger.
+  // Load the current head revision id for the app artifact.
+  useEffect(() => {
+    if (!appArtifactId) return;
+    let active = true;
+    api.listAppRevisions(appArtifactId, currentRun?.id)
+      .then((resp) => {
+        if (active) setRevisionId((resp.revisions?.[0]?.id as string) ?? null);
+      })
+      .catch(() => {
+        if (active) setRevisionId(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [appArtifactId, currentRun?.id, lastSavedRevisionId]);
+
+  const openFile = useCallback(
+    async (path: string) => {
+      if (!sandbox && !appArtifactId) return;
+      const existing = tabs.find((t) => t.path === path);
+      if (existing) {
+        setActiveTabPath(path);
+        return;
+      }
+      try {
+        const resp = appArtifactId
+          ? await api.readAppFile(appArtifactId, path, currentRun?.id)
+          : await api.readFile(sandbox!.id, path);
+        const newTab: EditorTab = {
+          path,
+          content: resp.content,
+          dirty: false,
+          saveState: "saved",
+          workspaceId: appArtifactId ?? undefined,
+        };
+        baseRevisionByPath.current.set(path, revisionId);
+        setTabs((prev) => [...prev, newTab]);
+        setActiveTabPath(path);
+      } catch (err) {
+        toast({ title: "Open file failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+      }
+    },
+    [sandbox, appArtifactId, currentRun?.id, tabs, revisionId, toast],
+  );
+
+  // External navigation (workbenchRequest) — switch to the target tab and, for
+  // file targets, open the file in the editor.
   useEffect(() => {
     if (!workbenchRequest) return;
-    const tab = workbenchRequest.tab;
-    const target: Tab =
-      tab === "code" ? "code"
-      : tab === "changes" ? "changes"
-      : tab === "tests" ? "tests"
-      : tab === "artifacts" ? "artifacts"
-      : "preview";
-    setActiveTab(target);
-  }, [workbenchRequest]);
+    const target = workbenchRequest.target;
+    const map: Record<string, Tab> = { preview: "preview", code: "code", changes: "changes", tests: "tests", artifacts: "artifacts" };
+    const tab = map[target.tab] ?? "preview";
+    setActiveTab(tab);
+    if (target.tab === "code" && target.filePath && openFile) {
+      void openFile(target.filePath);
+    }
+  }, [workbenchRequest, openFile]);
 
+  // Load the file tree via app artifact or running sandbox.
   useEffect(() => {
     let active = true;
     if (appArtifactId) {
@@ -105,15 +160,15 @@ export function PreviewPanel() {
     return () => {
       active = false;
     };
-  }, [appArtifactId, currentRun?.id, sandbox?.id]);
+  }, [appArtifactId, currentRun?.id, sandbox?.id, toast]);
 
-  const refreshTree = async () => {
+  const refreshTree = useCallback(async () => {
     if (appArtifactId) {
       try {
         const resp = await api.listAppTree(appArtifactId, currentRun?.id);
         setTree(buildNestedTree(resp.tree || []));
       } catch (err) {
-      toast({ title: "Refresh failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+        toast({ title: "Refresh failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
       }
       return;
     }
@@ -124,70 +179,92 @@ export function PreviewPanel() {
     } catch (err) {
       toast({ title: "Refresh failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
     }
-  };
+  }, [appArtifactId, currentRun?.id, sandbox?.id, toast]);
 
-  const openFile = async (path: string) => {
-    if (!sandbox && !appArtifactId) return;
-    const existing = tabs.find((t) => t.path === path);
-    if (existing) {
-      setActiveTabPath(path);
-      return;
-    }
-    try {
-      const resp = appArtifactId
-        ? await api.readAppFile(appArtifactId, path, currentRun?.id)
-        : await api.readFile(sandbox!.id, path);
-      const newTab: EditorTab = { path, content: resp.content, dirty: false, saveState: "saved", workspaceId: appArtifactId ?? undefined };
-      setTabs((prev) => [...prev, newTab]);
-      setActiveTabPath(path);
-    } catch (err) {
-      toast({ title: "Open file failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-    }
-  };
+  const scheduleIncrementalCheck = useCallback(() => {
+    if (!appArtifactId) return;
+    if (checkTimer.current) clearTimeout(checkTimer.current);
+    // ponytail: 500ms debounce is the one allowed setTimeout per the spec —
+    // it coalesces rapid keystroke-saves into a single typecheck.
+    checkTimer.current = setTimeout(() => {
+      void api.runAppChecks(appArtifactId, currentRun?.id).catch(() => {
+        /* incremental check is best-effort */
+      });
+    }, 500);
+  }, [appArtifactId, currentRun?.id]);
 
-  const closeTab = (path: string) => {
-    setTabs((prev) => {
-      const idx = prev.findIndex((t) => t.path === path);
-      const filtered = prev.filter((t) => t.path !== path);
-      if (activeTabPath === path) {
-        const newIdx = Math.min(idx, filtered.length - 1);
-        setActiveTabPath(filtered[newIdx]?.path ?? null);
+  useEffect(() => () => {
+    if (checkTimer.current) clearTimeout(checkTimer.current);
+  }, []);
+
+  const saveFile = useCallback(
+    async (path: string) => {
+      if (!sandbox && !appArtifactId) return;
+      const tab = tabs.find((t) => t.path === path);
+      if (!tab) return;
+      if (tab.workspaceId && tab.workspaceId !== appArtifactId) {
+        toast({
+          title: "Workspace changed",
+          description: "This tab belongs to an older workspace revision. Re-open the file to edit the current one.",
+          variant: "error",
+        });
+        return;
       }
-      return filtered;
-    });
-  };
+      const baseRevisionId = baseRevisionByPath.current.get(path) ?? undefined;
+      setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
+      try {
+        if (appArtifactId) {
+          const resp = await api.writeAppFile(appArtifactId, path, tab.content, currentRun?.id, baseRevisionId);
+          const nextRev = resp.revision_id ?? null;
+          baseRevisionByPath.current.set(path, nextRev);
+          setLastSavedRevisionId(nextRev);
+          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
+          scheduleIncrementalCheck();
+        } else {
+          await api.writeFile(sandbox!.id, path, tab.content);
+          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.code === "workspace_revision_conflict") {
+          const currentRev = (err.payload as { current_revision_id?: string } | undefined)?.current_revision_id;
+          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
+          toast({
+            title: "File was updated by the agent",
+            description: currentRev
+              ? "Reload the file to see the agent's latest version before editing."
+              : "The workspace changed. Reload the file to continue.",
+            variant: "error",
+          });
+        } else {
+          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
+          toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+        }
+      }
+    },
+    [sandbox, appArtifactId, currentRun?.id, tabs, toast, scheduleIncrementalCheck],
+  );
 
-  const updateTabContent = (path: string, content: string) => {
+  const closeTab = useCallback(
+    (path: string) => {
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.path === path);
+        const filtered = prev.filter((t) => t.path !== path);
+        if (activeTabPath === path) {
+          const newIdx = Math.min(idx, filtered.length - 1);
+          setActiveTabPath(filtered[newIdx]?.path ?? null);
+        }
+        return filtered;
+      });
+      baseRevisionByPath.current.delete(path);
+    },
+    [activeTabPath],
+  );
+
+  const updateTabContent = useCallback((path: string, content: string) => {
     setTabs((prev) =>
       prev.map((t) => (t.path === path ? { ...t, content, dirty: true, saveState: "saved" } : t)),
     );
-  };
-
-  const saveFile = async (path: string) => {
-    if (!sandbox && !appArtifactId) return;
-    const tab = tabs.find((t) => t.path === path);
-    if (!tab) return;
-    if (tab.workspaceId && tab.workspaceId !== appArtifactId) {
-      toast({
-        title: "Workspace changed",
-        description: "This tab belongs to an older workspace revision. Re-open the file to edit the current one.",
-        variant: "error",
-      });
-      return;
-    }
-    setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
-    try {
-      if (appArtifactId) {
-        await api.writeAppFile(appArtifactId, path, tab.content, currentRun?.id);
-      } else {
-        await api.writeFile(sandbox!.id, path, tab.content);
-      }
-      setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
-    } catch (err) {
-      setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
-      toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-    }
-  };
+  }, []);
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">

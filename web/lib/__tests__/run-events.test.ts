@@ -325,4 +325,38 @@ describe("run event reducer", () => {
     const evt = useAppStore.getState().events.find((e) => e.id === "evt_unknown_top");
     expect(evt?.task_id).toBe("task_gamma");
   });
+
+  it("opens the changes workbench tab on file.changed", () => {
+    useAppStore.setState({ lastSeq: 0, workbenchRequest: null });
+    applyRunEvent({
+      version: 2,
+      id: "evt_fc",
+      seq: 1,
+      run_id: "run_1",
+      type: "file.changed",
+      ts: Date.now(),
+      payload: { path: "app/page.tsx" },
+    });
+    const req = useAppStore.getState().workbenchRequest;
+    expect(req?.target).toEqual({ tab: "changes", filePath: "app/page.tsx" });
+  });
+
+  it("opens the tests workbench tab on verification.completed", () => {
+    useAppStore.setState({ lastSeq: 0, workbenchRequest: null });
+    applyRunEvent({
+      version: 2,
+      id: "evt_vc",
+      seq: 1,
+      run_id: "run_1",
+      type: "verification.completed",
+      ts: Date.now(),
+      payload: { report_id: "rep_1", passed: true },
+    });
+    expect(useAppStore.getState().workbenchRequest?.target).toEqual({ tab: "tests" });
+  });
+
+  it("infers peek mode for file.created and verification.completed events", () => {
+    expect(inferWorkbenchMode("file.created", "closed", false)).toBe("peek");
+    expect(inferWorkbenchMode("verification.completed", "closed", false)).toBe("peek");
+  });
 });

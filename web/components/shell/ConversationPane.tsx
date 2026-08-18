@@ -132,17 +132,7 @@ export function ConversationPane({ onOpenWorkbench }: { onOpenWorkbench?: (targe
                 <div className="pl-2">
                   <ActivityTimeline
                     items={turn.activityItems}
-                    onOpen={
-                      onOpenWorkbench ??
-                      ((target) =>
-                        openWorkbench(
-                          target.tab === "artifacts" ? "artifacts"
-                          : target.tab === "preview" ? "preview"
-                          : target.tab === "tests" ? "tests"
-                          : target.tab === "changes" ? "changes"
-                          : "code",
-                        ))
-                    }
+                    onOpen={onOpenWorkbench ?? ((target) => openWorkbench(target))}
                   />
                   {turn.approvals.map((approval) => (
                     <ApprovalCard

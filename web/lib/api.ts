@@ -62,7 +62,7 @@ async function apiErrorFromResponse(resp: Response): Promise<ApiError> {
   const detail = payload && typeof payload === "object"
     ? payload.detail ?? payload.error ?? raw
     : raw;
-  const code = payload && typeof payload === "object" ? payload.code : undefined;
+  const code = payload && typeof payload === "object" ? payload.code ?? payload.detail?.code : undefined;
   return new ApiError(resp.status, detail || resp.statusText, code, payload);
 }
 
@@ -312,9 +312,18 @@ export const api = {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return getJson(`/api/apps/${appId}/files/${path}${query}`);
   },
-  writeAppFile: async (appId: string, path: string, content: string, runId?: string): Promise<{ path: string; saved: boolean }> => {
+  writeAppFile: async (
+    appId: string,
+    path: string,
+    content: string,
+    runId?: string,
+    baseRevisionId?: string,
+  ): Promise<{ path: string; saved: boolean; revision_id?: string }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return putJson(`/api/apps/${appId}/files/${path}${query}`, { content });
+    return putJson(`/api/apps/${appId}/files/${path}${query}`, {
+      content,
+      ...(baseRevisionId ? { base_revision_id: baseRevisionId } : {}),
+    });
   },
   createAppEntry: async (
     appId: string,
@@ -354,6 +363,14 @@ export const api = {
   getAppRevision: async (appId: string, revisionId: string, runId?: string): Promise<Record<string, unknown>> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return getJson(`/api/apps/${appId}/revisions/${revisionId}${query}`);
+  },
+  getAppRevisionDiff: async (appId: string, revisionId: string, runId?: string): Promise<Record<string, unknown>> => {
+    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+    return getJson(`/api/apps/${appId}/revisions/${revisionId}/diff${query}`);
+  },
+  runAppChecks: async (appId: string, runId?: string): Promise<Record<string, unknown>> => {
+    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+    return postJson(`/api/apps/${appId}/checks${query}`, {});
   },
   restoreAppRevision: async (appId: string, revisionId: string, runId?: string): Promise<{ restored: boolean; revision_id?: string }> => {    const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
     return postJson(`/api/apps/${appId}/revisions/${revisionId}/restore${query}`, {});
@@ -511,6 +528,7 @@ export type KnownRunEvent =
   | RunEventBase<"artifact.created", ArtifactCreatedPayload>
   | RunEventBase<"artifact.updated", ArtifactUpdatedPayload>
   | RunEventBase<"preview.ready", PreviewReadyPayload>
+  | RunEventBase<"file.created", FileChangedPayload>
   | RunEventBase<"file.changed", FileChangedPayload>
   | RunEventBase<"verification.completed", VerificationCompletedPayload>
   | RunEventBase<"sandbox.log.delta", SandboxLogDeltaPayload>
@@ -557,6 +575,7 @@ const KNOWN_EVENT_TYPES = new Set<KnownRunEvent["type"]>([
   "artifact.created",
   "artifact.updated",
   "preview.ready",
+  "file.created",
   "file.changed",
   "verification.completed",
   "tool.call",

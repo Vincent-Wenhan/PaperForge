@@ -11,6 +11,8 @@ vi.mock("@/lib/api", () => ({
       content: "export default function Page() {}",
     }),
     writeAppFile: vi.fn().mockResolvedValue({ saved: true }),
+    listAppRevisions: vi.fn().mockResolvedValue({ revisions: [] }),
+    runAppChecks: vi.fn().mockResolvedValue({}),
     getFileTree: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn(),
