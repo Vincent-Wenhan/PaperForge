@@ -205,10 +205,22 @@ test("mobile drawer opens and closes with Escape and backdrop", async ({ page })
   await page.keyboard.press("Escape");
   await expect(page.locator("#app-sidebar")).toHaveAttribute("aria-hidden", "true");
 
-  // Backdrop closes on second open.
+  // Backdrop closes on second open. The backdrop sits under the 16rem sidebar
+  // (z-index 30 vs 40), so its center (x≈195 on a 390px viewport) falls inside
+  // the open drawer and is intercepted. Click the right edge instead — the
+  // region a real user can actually see and tap outside the sidebar.
   await toggle.click();
   await expect(page.locator("#app-sidebar")).not.toHaveAttribute("aria-hidden", "true");
-  await page.locator(".mobile-backdrop").click();
+  const backdrop = page.locator(".mobile-backdrop");
+  await expect(backdrop).toBeVisible();
+  const backdropBox = await backdrop.boundingBox();
+  expect(backdropBox).toBeTruthy();
+  await backdrop.click({
+    position: {
+      x: backdropBox!.width - 12,
+      y: backdropBox!.height / 2,
+    },
+  });
   await expect(page.locator("#app-sidebar")).toHaveAttribute("aria-hidden", "true");
 });
 
