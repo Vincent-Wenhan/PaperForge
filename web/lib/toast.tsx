@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useRef, useState } from "react";
 
 export interface Toast {
   id: string;
@@ -16,6 +16,14 @@ interface ToastContextValue {
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
+
+// Module-level stable fallback so useToast can return `useContext(ToastContext)
+// ?? FALLBACK_TOAST_CONTEXT` without a conditional Hook call.
+const FALLBACK_TOAST_CONTEXT: ToastContextValue = {
+  toasts: [],
+  toast: () => "",
+  dismiss: () => {},
+};
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -76,17 +84,5 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 }
 
 export function useToast() {
-  const ctx = useContext(ToastContext);
-  if (!ctx) {
-    // Ponytail: graceful fallback if no provider — return no-op so UI doesn't crash.
-    return useMemo(
-      () => ({
-        toast: () => "",
-        dismiss: () => {},
-        toasts: [] as Toast[],
-      }),
-      [],
-    );
-  }
-  return ctx;
+  return useContext(ToastContext) ?? FALLBACK_TOAST_CONTEXT;
 }
