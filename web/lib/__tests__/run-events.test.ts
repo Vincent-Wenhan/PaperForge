@@ -355,6 +355,40 @@ describe("run event reducer", () => {
     expect(useAppStore.getState().workbenchRequest?.target).toEqual({ tab: "tests" });
   });
 
+  it("drives verification artifact running→passed via artifact.created→updated", () => {
+    useAppStore.setState({ lastSeq: 0, artifacts: [] });
+    applyRunEvent({
+      version: 2,
+      id: "evt_ac",
+      seq: 1,
+      run_id: "run_1",
+      task_id: "task_v",
+      type: "artifact.created",
+      ts: Date.now(),
+      payload: { artifact_id: "rep_1", type: "verification_report", path: "x/rep_1.json" },
+    });
+    // The created artifact is seeded with kind/status via the artifact's own
+    // payload when the state hydrates; SSE carries the running status through
+    // the artifact.updated nested payload below.
+    const created = useAppStore.getState().artifacts.find((a) => a.id === "rep_1");
+    expect(created).toBeTruthy();
+    expect(created?.task_id).toBe("task_v");
+
+    applyRunEvent({
+      version: 2,
+      id: "evt_au",
+      seq: 2,
+      run_id: "run_1",
+      task_id: "task_v",
+      type: "artifact.updated",
+      ts: Date.now(),
+      payload: { artifact_id: "rep_1", data: { revision_id: "rev_1", status: "passed", passed: true } },
+    });
+    const updated = useAppStore.getState().artifacts.find((a) => a.id === "rep_1");
+    expect(updated?.data).toMatchObject({ status: "passed", passed: true });
+    expect(updated?.task_id).toBe("task_v");
+  });
+
   it("infers peek mode for file.created and verification.completed events", () => {
     expect(inferWorkbenchMode("file.created", "closed", false)).toBe("peek");
     expect(inferWorkbenchMode("verification.completed", "closed", false)).toBe("peek");

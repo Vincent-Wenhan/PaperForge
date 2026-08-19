@@ -289,6 +289,7 @@ export function applyRunEvent(
         store.updateArtifact({
           id: data.artifact_id,
           data: data.data,
+          task_id: taskId,
         });
       }
       return "applied";

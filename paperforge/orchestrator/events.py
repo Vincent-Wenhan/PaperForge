@@ -101,16 +101,18 @@ class EventEmitter:
             {"name": name, "result": result, "call_id": call_id},
         )
 
-    async def artifact_created(self, artifact_type: str, path: str, artifact_id: str) -> None:
+    async def artifact_created(self, artifact_type: str, path: str, artifact_id: str, task_id: str | None = None) -> None:
         await self.emit(
             "artifact.created",
             {"type": artifact_type, "path": path, "artifact_id": artifact_id},
+            task_id=task_id,
         )
 
-    async def artifact_updated(self, artifact_id: str, data: dict[str, Any]) -> None:
+    async def artifact_updated(self, artifact_id: str, data: dict[str, Any], task_id: str | None = None) -> None:
         await self.emit(
             "artifact.updated",
             {"artifact_id": artifact_id, "data": data},
+            task_id=task_id,
         )
 
     async def run_started(self) -> None:
@@ -164,11 +166,11 @@ class EventEmitter:
             {"sandbox_id": sandbox_id, "preview_url": preview_url},
         )
 
-    async def file_changed(self, path: str) -> None:
-        await self.emit("file.changed", {"path": path})
+    async def file_changed(self, path: str, task_id: str | None = None) -> None:
+        await self.emit("file.changed", {"path": path}, task_id=task_id)
 
-    async def file_created(self, path: str) -> None:
-        await self.emit("file.created", {"path": path})
+    async def file_created(self, path: str, task_id: str | None = None) -> None:
+        await self.emit("file.created", {"path": path}, task_id=task_id)
 
     async def verification_started(
         self,

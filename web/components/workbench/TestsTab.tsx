@@ -62,20 +62,23 @@ export function TestsTab({
         />
       );
     }
+    // Render the full verification report from its real persisted data — never
+    // a hardcoded `passed: true`.
+    const full = fullVerification.data ?? {};
     return (
       <div className="h-full overflow-y-auto p-3">
         <IncrementalChecks
           result={{
-            revision_id: null,
-            status: "passed",
-            checks: [],
-            passed: true,
-            exit_code: null,
-            duration: null,
-            stdout: "",
-            stderr: "",
-            started_at: null,
-            completed_at: null,
+            revision_id: full.revision_id ?? null,
+            status: full.status ?? "failed",
+            checks: full.checks ?? [],
+            passed: !!full.passed,
+            exit_code: full.exit_code ?? null,
+            duration: full.duration ?? null,
+            stdout: full.stdout ?? "",
+            stderr: full.stderr ?? "",
+            started_at: full.started_at ?? null,
+            completed_at: full.completed_at ?? null,
             kind: "full",
           }}
           title="Full verification report"

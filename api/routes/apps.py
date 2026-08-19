@@ -43,7 +43,7 @@ class FileWrite(BaseModel):
 
 
 class CheckRequest(BaseModel):
-    revision_id: str | None = None
+    revision_id: str
 
 
 class FileCreate(BaseModel):
@@ -279,10 +279,11 @@ async def restore_revision(
     if artifact:
         emitter = EventEmitter(artifact["run_id"], get_event_manager())
         for path in restored.get("changed_files", []):
-            await emitter.file_changed(path)
+            await emitter.file_changed(path, task_id=artifact.get("task_id"))
         await emitter.artifact_updated(
             app_id,
             {"revision_id": restored.get("id"), "source": "restore"},
+            task_id=artifact.get("task_id"),
         )
 
     return {
@@ -398,10 +399,11 @@ async def write_file(
     artifact = storage.get_artifact(app_id)
     if artifact:
         emitter = EventEmitter(artifact["run_id"], get_event_manager())
-        await emitter.file_changed(file_path)
+        await emitter.file_changed(file_path, task_id=artifact.get("task_id"))
         await emitter.artifact_updated(
             app_id,
             {"revision_id": revision.get("id"), "path": file_path, "source": "user"},
+            task_id=artifact.get("task_id"),
         )
 
     return {"path": file_path, "saved": True, "revision_id": revision.get("id")}
@@ -427,20 +429,20 @@ async def run_incremental_checks(
     artifact = storage.get_artifact(app_id)
     run = artifact.get("run_id") if artifact else (run_id or None)
 
-    if req.revision_id is not None:
-        revision = storage.get_workspace_revision(req.revision_id)
-        if not revision or revision.get("app_id") != app_id:
-            raise HTTPException(status_code=404, detail="Workspace revision not found")
-        if run_id is not None and revision.get("run_id") != run_id:
-            raise HTTPException(status_code=403, detail="Workspace revision does not belong to this run")
+    if not req.revision_id:
+        raise HTTPException(status_code=400, detail="revision_id is required")
 
-    # Eagerly persist a running marker so the Tests tab reflects the check even
-    # on a reload mid-run. The head id is captured here; any later result is
-    # scoped to this revision (a late result for an older revision never
-    # overwrites a newer one because each check owns its own artifact id).
+    revision = storage.get_workspace_revision(req.revision_id)
+    if not revision or revision.get("app_id") != app_id:
+        raise HTTPException(status_code=404, detail="Workspace revision not found")
+    if run_id is not None and revision.get("run_id") != run_id:
+        raise HTTPException(status_code=403, detail="Workspace revision does not belong to this run")
+
+    # Strict binding: a check must target the current head revision; a stale
+    # revision means the user has saved again since and this check is obsolete.
     head_id = storage.head_workspace_revision(app_id)
-    if req.revision_id is None:
-        req.revision_id = head_id
+    if req.revision_id != head_id:
+        raise HTTPException(status_code=409, detail={"code": "stale_check_revision", "current_revision_id": head_id})
 
     started_at = datetime.utcnow().isoformat()
     report_id = storage.save_artifact(
@@ -469,6 +471,7 @@ async def run_incremental_checks(
         "verification_report",
         saved.get("path") if saved else report_id,
         report_id,
+        task_id=artifact.get("task_id") if artifact else None,
     )
 
     status = "passed"
@@ -542,6 +545,7 @@ async def run_incremental_checks(
     await emitter.artifact_updated(
         report_id,
         {"revision_id": req.revision_id, "status": status, "passed": passed},
+        task_id=artifact.get("task_id") if artifact else None,
     )
     await emitter.verification_completed(
         report_id,

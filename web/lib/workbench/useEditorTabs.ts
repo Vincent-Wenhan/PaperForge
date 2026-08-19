@@ -12,6 +12,10 @@ export interface ConflictState {
   baseRevisionId: string | null;
 }
 
+export type SaveResult =
+  | { ok: true; revisionId: string }
+  | { ok: false; reason: "conflict" | "error" };
+
 // Editor tabs + dirty/save/base-revision/conflict state. Isolation boundary
 // for §8.1 optimistic-concurrency rules: every save carries the tab's base
 // revision, a 409 surfaces as an explicit ConflictState (never an auto-force),
@@ -131,17 +135,17 @@ export function useEditorTabs(
   );
 
   const saveFile = useCallback(
-    async (path: string) => {
-      if (!sandbox && !appArtifactId) return;
+    async (path: string): Promise<SaveResult> => {
+      if (!sandbox && !appArtifactId) return { ok: false, reason: "error" };
       const tab = tabs.find((t) => t.path === path);
-      if (!tab) return;
+      if (!tab) return { ok: false, reason: "error" };
       if (tab.workspaceId && tab.workspaceId !== appArtifactId) {
         toast({
           title: "Workspace changed",
           description: "This tab belongs to an older workspace revision. Re-open the file to edit the current one.",
           variant: "error",
         });
-        return;
+        return { ok: false, reason: "error" };
       }
       const baseRevisionId = baseRevisionByPath.current.get(path) ?? null;
       setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
@@ -160,6 +164,7 @@ export function useEditorTabs(
           await api.writeFile(sandbox!.id, path, tab.content);
           setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
         }
+        return nextRev ? { ok: true, revisionId: nextRev } : { ok: true, revisionId: nextRev ?? "" };
       } catch (err) {
         if (err instanceof ApiError && err.status === 409 && err.code === "workspace_revision_conflict") {
           const detail = (err.payload as { detail?: { current_revision_id?: string | null } } | undefined)?.detail;
@@ -168,9 +173,11 @@ export function useEditorTabs(
           // conflict so the dialog (never auto-force) drives resolution.
           setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
           setConflict({ path, currentRevisionId: currentRev, baseRevisionId });
+          return { ok: false, reason: "conflict" };
         } else {
           setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
           toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+          return { ok: false, reason: "error" };
         }
       }
     },
@@ -179,10 +186,10 @@ export function useEditorTabs(
 
   // "使用我的版本" — only reachable via the conflict dialog's explicit button.
   const saveFileForced = useCallback(
-    async (path: string) => {
-      if (!appArtifactId) return;
+    async (path: string): Promise<SaveResult> => {
+      if (!appArtifactId) return { ok: false, reason: "error" };
       const tab = tabs.find((t) => t.path === path);
-      if (!tab) return;
+      if (!tab) return { ok: false, reason: "error" };
       setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
       try {
         const resp = await api.writeAppFile(appArtifactId, path, tab.content, runId, null, true);
@@ -194,9 +201,11 @@ export function useEditorTabs(
           ),
         );
         setConflict((c) => (c?.path === path ? null : c));
+        return { ok: true, revisionId: nextRev ?? "" };
       } catch (err) {
         setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
         toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+        return { ok: false, reason: "error" };
       }
     },
     [appArtifactId, runId, tabs, toast],
@@ -216,33 +225,31 @@ export function useEditorTabs(
         }
       }),
     );
+    const kept = new Map(
+      results.filter((x) => x.content !== null).map((x) => [x.path, x.content as string]),
+    );
     setTabs((prev) =>
       prev
+        .filter((t) => kept.has(t.path))
         .map((t) => {
           const r = results.find((x) => x.path === t.path);
-          if (!r || r.content === null) return t;
-          baseRevisionByPath.current.set(t.path, r.baseRevisionId);
+          baseRevisionByPath.current.set(t.path, r?.baseRevisionId ?? null);
           return {
             ...t,
-            content: r.content,
+            content: kept.get(t.path)!,
             dirty: false,
             saveState: "saved" as const,
-            baseRevisionId: r.baseRevisionId,
+            baseRevisionId: r?.baseRevisionId ?? null,
           };
-        })
-        .filter((t) => {
-          const r = results.find((x) => x.path === t.path);
-          return r?.content !== null;
         }),
     );
+    // If the active tab was dropped (its file no longer exists), repoint to the
+    // first surviving tab so the editor doesn't dangle on a deleted file.
+    setActiveTabPath((cur) => {
+      if (cur && kept.has(cur)) return cur;
+      return kept.keys().next().value ?? null;
+    });
   }, [appArtifactId, runId, tabs]);
-
-  // Reset every tab's baseRevisionId to the new head after a restore so a
-  // subsequent save cannot carry a stale precondition.
-  const resetBaseRevisions = useCallback((newHead: string | null) => {
-    baseRevisionByPath.current = new Map();
-    setTabs((prev) => prev.map((t) => ({ ...t, baseRevisionId: newHead })));
-  }, []);
 
   // Expose the base revision for a path (used to carry code.line navigation).
   const getBaseRevision = useCallback(
@@ -273,7 +280,6 @@ export function useEditorTabs(
     saveFile,
     saveFileForced,
     reloadAllTabs,
-    resetBaseRevisions,
     getBaseRevision,
   };
 }

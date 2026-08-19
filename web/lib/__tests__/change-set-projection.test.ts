@@ -26,8 +26,8 @@ describe("change-set projection", () => {
   it("extracts revision_id + changed_files from artifact.updated events", () => {
     const tasks: Task[] = [{ id: TASK_ID, task_id: TASK_ID, status: "completed" }];
     const events: Event[] = [
-      revisionEvent(1, "rev_1", { revision_id: "rev_1", path: "app/page.tsx", changed_files: ["app/page.tsx", "app/layout.tsx"] }),
-      revisionEvent(2, "rev_2", { revision_id: "rev_2", source: "restore", changed_files: ["app/page.tsx"] }),
+      revisionEvent(1, "rev_1", { data: { revision_id: "rev_1", path: "app/page.tsx", changed_files: ["app/page.tsx", "app/layout.tsx"] } }),
+      revisionEvent(2, "rev_2", { data: { revision_id: "rev_2", source: "restore", changed_files: ["app/page.tsx"] } }),
     ];
 
     const turns = projectConversationTurns({
@@ -51,7 +51,7 @@ describe("change-set projection", () => {
   it("ignores artifact.updated events without revision_id", () => {
     const tasks: Task[] = [{ id: TASK_ID, task_id: TASK_ID, status: "completed" }];
     const events: Event[] = [
-      revisionEvent(1, "rev_1", { path: "app/page.tsx" }),
+      revisionEvent(1, "rev_1", { data: { path: "app/page.tsx" } }),
     ];
 
     const turns = projectConversationTurns({

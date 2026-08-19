@@ -130,15 +130,11 @@ function RevisionRow({
   );
 
   const restore = async () => {
-    try {
-      await api.restoreAppRevision(appArtifactId, revision.id, runId);
-      toast({ title: "Checkpoint restored", variant: "success" });
-      onRestored();
-      onRestore?.(revision.id, appArtifactId);
-      setPendingDirty(false);
-    } catch (err) {
-      toast({ title: "Restore failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-    }
+    // The restore API call + toast + sync lives in PreviewPanel.handleRestore;
+    // ChangesList only notifies so a single click triggers exactly one restore.
+    onRestore?.(revision.id, appArtifactId);
+    onRestored();
+    setPendingDirty(false);
   };
 
   const confirmRestore = () => {

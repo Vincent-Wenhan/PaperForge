@@ -66,6 +66,22 @@ def test_get_event_manager_singleton():
 
 
 @pytest.mark.asyncio
+async def test_artifact_updated_carries_task_id_and_nested_data(storage):
+    """artifact.updated must carry task_id at the envelope level so the change
+    set lands in the correct turn, and nested {artifact_id, data} in the payload
+    so project-turns reads data.data.revision_id (doc §8.6)."""
+    storage.create_run("run_au", title="au")
+    mgr = EventManager(storage=storage)
+    emitter = EventEmitter(run_id="run_au", manager=mgr)
+    q = mgr.register("run_au")
+    await emitter.artifact_updated("app_x", {"revision_id": "rev_1", "source": "user"}, task_id="task_a")
+    event = await q.get()
+    assert event.type == "artifact.updated"
+    assert event.task_id == "task_a"
+    assert event.data == {"artifact_id": "app_x", "data": {"revision_id": "rev_1", "source": "user"}}
+
+
+@pytest.mark.asyncio
 async def test_persistence_failure_raises():
     class BrokenStore:
         def append_run_event(self, **kwargs):

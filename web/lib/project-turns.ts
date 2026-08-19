@@ -277,16 +277,17 @@ function buildActivities(
       }
       case "artifact.updated": {
         // §8.6 Change Set: a user/restore save emits artifact.updated with a
-        // revision_id. Project it as a compact change-set card.
-        const revisionId = typeof data.revision_id === "string" ? data.revision_id : undefined;
+        // nested payload {artifact_id, data: {revision_id, source, changed_files}}.
+        const inner = (data.data ?? {}) as Record<string, any>;
+        const revisionId = typeof inner.revision_id === "string" ? inner.revision_id : undefined;
         if (!revisionId) break;
         items.push({
           type: "changeSet",
           kind: "changeSet",
           id: `changeset:${revisionId}`,
           revisionId,
-          source: typeof data.source === "string" ? data.source : "user",
-          fileCount: Array.isArray(data.changed_files) ? data.changed_files.length : 1,
+          source: typeof inner.source === "string" ? inner.source : "user",
+          fileCount: Array.isArray(inner.changed_files) ? inner.changed_files.length : 1,
           additions: 0,
           deletions: 0,
           title: "Workspace updated",

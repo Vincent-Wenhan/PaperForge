@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
 // Preview iframe refresh signal + save-triggered incremental check scheduling.
@@ -12,21 +12,27 @@ export function usePreview(
   headRevisionId: string | null,
 ) {
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const previewNonce = useRef(0);
+  const [previewNonce, setPreviewNonce] = useState(0);
 
-  const scheduleIncrementalCheck = useCallback(() => {
-    if (!appArtifactId) return;
-    if (checkTimer.current) clearTimeout(checkTimer.current);
-    checkTimer.current = setTimeout(() => {
-      void api.runAppChecks(appArtifactId, runId, headRevisionId).catch(() => {
-        /* incremental check is best-effort */
-      });
-    }, 500);
-  }, [appArtifactId, runId, headRevisionId]);
+  // The revision id the check targets is passed explicitly by the caller so a
+  // check is always bound to the exact revision the successful save produced
+  // (never read from a stale closure).
+  const scheduleIncrementalCheck = useCallback(
+    (revisionId: string) => {
+      if (!appArtifactId) return;
+      if (checkTimer.current) clearTimeout(checkTimer.current);
+      checkTimer.current = setTimeout(() => {
+        void api.runAppChecks(appArtifactId, runId, revisionId).catch(() => {
+          /* incremental check is best-effort */
+        });
+      }, 500);
+    },
+    [appArtifactId, runId],
+  );
 
   // Bump the iframe src nonce so PreviewFrame re-loads without a restart.
   const refreshPreview = useCallback(() => {
-    previewNonce.current += 1;
+    setPreviewNonce((n) => n + 1);
   }, []);
 
   return { scheduleIncrementalCheck, refreshPreview, previewNonce };

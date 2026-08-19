@@ -137,3 +137,33 @@ def test_incremental_check_rejects_stale_or_foreign_revision(storage):
         assert False, "expected 404"
     except HTTPException as exc:
         assert exc.status_code == 404
+
+
+def test_incremental_check_binds_to_head_and_rejects_stale(storage):
+    from api.routes.apps import run_incremental_checks
+    from api.routes.apps import CheckRequest
+    import asyncio
+    from fastapi import HTTPException
+
+    run = storage.create_run("run_incr3", "Incremental3", status="active")
+    app_path = storage.apps_dir / "app_incr3"
+    (app_path / "app").mkdir(parents=True)
+    (app_path / "app" / "page.tsx").write_text("export default function Page() { return 1; }", encoding="utf-8")
+    app_id = storage.save_artifact("run_incr3", "nextjs_app", {"app_path": str(app_path)}, {"app_path": str(app_path)})
+    first = storage.create_workspace_revision("run_incr3", app_id, "generator", app_path)
+    # A second revision advances the head; the first is now stale.
+    (app_path / "app" / "page.tsx").write_text("export default function Page() { return 2; }", encoding="utf-8")
+    second = storage.create_workspace_revision("run_incr3", app_id, "user", app_path)
+
+    # Checking the stale (now non-head) revision must 409 with stale_check_revision.
+    try:
+        asyncio.run(run_incremental_checks(app_id, CheckRequest(revision_id=first["id"]), "run_incr3"))
+        assert False, "expected 409 stale_check_revision"
+    except HTTPException as exc:
+        assert exc.status_code == 409
+        assert exc.detail.get("code") == "stale_check_revision"
+
+    # Checking the head revision succeeds and scopes to that exact revision.
+    report = asyncio.run(run_incremental_checks(app_id, CheckRequest(revision_id=second["id"]), "run_incr3"))
+    saved = storage.get_artifact(report["report_id"])
+    assert saved["data"]["revision_id"] == second["id"]

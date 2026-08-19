@@ -82,7 +82,6 @@ export function PreviewPanel() {
     saveFile,
     saveFileForced,
     reloadAllTabs,
-    resetBaseRevisions,
   } = useEditorTabs(appArtifactId, currentRun?.id, sandbox, currentRevisionId);
 
   const { scheduleIncrementalCheck, refreshPreview, previewNonce } = usePreview(
@@ -124,10 +123,13 @@ export function PreviewPanel() {
   }, [workbenchRequest, tabs, openFileAtLine]);
 
   // Wire save → incremental check (the only path that triggers a typecheck).
+  // The check is scheduled only on an explicit successful save result, and the
+  // exact revision id the save produced is passed through — never inferred from
+  // a stale `conflict` closure.
   const handleSave = useCallback(
     async (path: string) => {
-      await saveFile(path);
-      if (!conflict) scheduleIncrementalCheck();
+      const result = await saveFile(path);
+      if (result.ok) scheduleIncrementalCheck(result.revisionId);
     },
     [saveFile, scheduleIncrementalCheck],
   );
@@ -142,8 +144,8 @@ export function PreviewPanel() {
 
   const handleForce = useCallback(async () => {
     if (!conflict) return;
-    await saveFileForced(conflict.path);
-    scheduleIncrementalCheck();
+    const result = await saveFileForced(conflict.path);
+    if (result.ok) scheduleIncrementalCheck(result.revisionId);
   }, [conflict, saveFileForced, scheduleIncrementalCheck]);
 
   const handleReload = useCallback(async () => {
@@ -160,7 +162,6 @@ export function PreviewPanel() {
         toast({ title: "Checkpoint restored", variant: "success" });
         await refreshTree();
         await reloadAllTabs();
-        resetBaseRevisions(resp.current_revision_id ?? null);
         setChangesRevisionId(resp.current_revision_id ?? null);
         refreshPreview();
       } catch (err) {
@@ -169,7 +170,7 @@ export function PreviewPanel() {
         setRestoring(false);
       }
     },
-    [currentRun?.id, refreshTree, reloadAllTabs, resetBaseRevisions, refreshPreview, toast],
+    [currentRun?.id, refreshTree, reloadAllTabs, refreshPreview, toast],
   );
 
   return (
@@ -214,7 +215,7 @@ export function PreviewPanel() {
 
       <div className="flex-1 overflow-hidden">
         {activeTab === "preview" && (
-          <PreviewFrame sandbox={sandbox} preview={preview} refreshNonce={previewNonce.current} />
+          <PreviewFrame sandbox={sandbox} preview={preview} refreshNonce={previewNonce} />
         )}
         {activeTab === "code" && (
           <CodeEditor

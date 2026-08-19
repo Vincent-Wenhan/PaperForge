@@ -23,6 +23,7 @@ ACTIVITY_EVENT_TYPES = [
     "file.changed",
     "preview.ready",
     "verification.completed",
+    "artifact.updated",
 ]
 
 
