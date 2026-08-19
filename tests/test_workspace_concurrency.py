@@ -101,15 +101,17 @@ def test_agent_write_and_user_save_share_one_lock(storage):
 
     async def agent_patch():
         def _apply():
-            apply_workspace_patch(
-                app_path,
-                WorkspacePatch(summary="agent", files=[
-                    {"path": "app/page.tsx", "operation": "replace", "content": "export const v = 'agent';\n"}
-                ]),
-                SafeWorkspacePolicy(),
+            def patch() -> list[str]:
+                return apply_workspace_patch(
+                    app_path,
+                    WorkspacePatch(summary="agent", files=[
+                        {"path": "app/page.tsx", "operation": "replace", "content": "export const v = 'agent';\n"}
+                    ]),
+                    SafeWorkspacePolicy(),
+                )
+            storage.mutate_workspace(
+                artifact_id, str(app_path), "patch", patch, run_id=run_id,
             )
-            with storage.workspace_mutation(artifact_id):
-                storage.create_workspace_revision(run_id, artifact_id, "patch", str(app_path))
         await asyncio.to_thread(_apply)
 
     status = asyncio.run(user_save())
@@ -118,6 +120,73 @@ def test_agent_write_and_user_save_share_one_lock(storage):
 
     final = (app_path / "app" / "page.tsx").read_text(encoding="utf-8")
     assert final in {"export const v = 'user';\n", "export const v = 'agent';\n"}
+
+
+def test_user_save_and_agent_patch_overlap_then_land_consistent(storage):
+    """User PUT and agent patch run simultaneously over one event loop; a
+    Barrier guarantees they overlap (not user-then-agent), and the final
+    on-disk file plus its head snapshot are one complete revision (no torn
+    snapshot, no deadlock)."""
+    from api.main import create_app
+    from paperforge.schemas.workspace_policy import (
+        WorkspacePatch,
+        SafeWorkspacePolicy,
+        apply_workspace_patch,
+    )
+    run_id, app_path, artifact_id = _seed_app(storage, "overlap")
+    app = create_app()
+    head = storage.head_workspace_revision(artifact_id)
+
+    barrier = asyncio.Barrier(2)
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+
+        async def user_save():
+            await barrier.wait()
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+                r = await c.put(
+                    f"/api/apps/{artifact_id}/files/app/page.tsx",
+                    json={"content": "export const v = 'user';\n", "base_revision_id": head},
+                    params={"run_id": run_id},
+                )
+                return ("save", r.status_code)
+
+        async def agent_patch():
+            await barrier.wait()
+            def _apply():
+                def patch() -> list[str]:
+                    return apply_workspace_patch(
+                        app_path,
+                        WorkspacePatch(summary="agent", files=[
+                            {"path": "app/page.tsx", "operation": "replace", "content": "export const v = 'agent';\n"}
+                        ]),
+                        SafeWorkspacePolicy(),
+                    )
+                storage.mutate_workspace(
+                    artifact_id, str(app_path), "patch", patch, run_id=run_id,
+                )
+            await asyncio.to_thread(_apply)
+            return ("patch", 200)
+
+        results = await asyncio.wait_for(
+            asyncio.gather(user_save(), agent_patch()), timeout=10.0
+        )
+        return results
+
+    results = asyncio.run(run())
+    statuses = {kind: code for kind, code in results}
+    assert sorted(statuses) == ["patch", "save"]
+    assert statuses["patch"] == 200
+    assert statuses["save"] in (200, 409)
+
+    # Head snapshot must equal the on-disk file exactly — a complete revision,
+    # never a torn mix of the two writers.
+    head_id = storage.head_workspace_revision(artifact_id)
+    assert head_id is not None
+    head_rev = storage.get_workspace_revision(head_id, include_snapshot=True)
+    disk_content = (app_path / "app" / "page.tsx").read_text(encoding="utf-8")
+    assert head_rev["snapshot"]["app/page.tsx"] == disk_content
 
 
 def test_revision_failure_rolls_back_file(storage, client, monkeypatch):
@@ -151,7 +220,8 @@ def test_restore_failure_does_not_leave_half_restored(storage, client, monkeypat
     (app_path / "app" / "page.tsx").write_text("export const v = 2;\n", encoding="utf-8")
     (app_path / "extra.ts").write_text("export const x = 1;\n", encoding="utf-8")
     storage.create_workspace_revision(run_id, artifact_id, "user", str(app_path))
-    rev1 = storage.list_workspace_revisions(artifact_id)[-1]["id"]
+    rev1 = storage.list_workspace_revisions(artifact_id)[0]["id"]
+    head_before = storage.head_workspace_revision(artifact_id)
 
     from paperforge.storage import db as db_module
     original = db_module.Storage.create_workspace_revision
@@ -166,10 +236,13 @@ def test_restore_failure_does_not_leave_half_restored(storage, client, monkeypat
     assert r.status_code == 500
 
     monkeypatch.setattr(db_module.Storage, "create_workspace_revision", original)
-    # The failed restore rolled the workspace back to rev1's snapshot, so the
-    # file content matches rev1 and no half-restored state survives.
-    assert (app_path / "app" / "page.tsx").read_text(encoding="utf-8") == "export const v = 1;\n"
-    assert not (app_path / "extra.ts").exists()
+    # The failed restore rolled back to the PRE-RESTORE state: the v=2 content
+    # and extra.ts survive unchanged, head is untouched, and no new revision
+    # was recorded (revision count unchanged).
+    assert (app_path / "app" / "page.tsx").read_text(encoding="utf-8") == "export const v = 2;\n"
+    assert (app_path / "extra.ts").read_text(encoding="utf-8") == "export const x = 1;\n"
+    assert storage.head_workspace_revision(artifact_id) == head_before
+    assert len(list(storage.workspace_revisions_dir.glob("*.json"))) == 2
 
 
 def test_snapshot_insert_failure_cleans_orphan_snapshot(storage, monkeypatch):
