@@ -7,6 +7,7 @@ Each sub-agent is registered as a tool. The orchestrator's main loop calls
 from __future__ import annotations
 
 import json
+import asyncio
 import uuid
 from pathlib import Path
 from typing import Any
@@ -678,12 +679,15 @@ async def handle_generate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         metadata={"app_path": output_dir},
         task_id=ctx.task_id,
     )
-    revision = ctx.storage.create_workspace_revision(
-        run_id=ctx.run_id,
-        app_id=artifact_id,
-        source="generator",
-        app_path=output_dir,
-    )
+    def _record() -> dict:
+        with ctx.storage.workspace_mutation(artifact_id):
+            return ctx.storage.create_workspace_revision(
+                run_id=ctx.run_id,
+                app_id=artifact_id,
+                source="generator",
+                app_path=output_dir,
+            )
+    revision = await asyncio.to_thread(_record)
     await ctx.emit.artifact_created("nextjs_app", output_dir, artifact_id)
 
     return ToolResult(
@@ -794,12 +798,15 @@ async def handle_build_and_repair(args: dict[str, Any], ctx: ToolContext) -> Too
     app_artifact_id = args.get("app_artifact_id")
     revision_id = None
     if app_artifact_id:
-        revision = ctx.storage.create_workspace_revision(
-            run_id=ctx.run_id,
-            app_id=app_artifact_id,
-            source="repair",
-            app_path=app_path,
-        )
+        def _record() -> dict:
+            with ctx.storage.workspace_mutation(app_artifact_id):
+                return ctx.storage.create_workspace_revision(
+                    run_id=ctx.run_id,
+                    app_id=app_artifact_id,
+                    source="repair",
+                    app_path=app_path,
+                )
+        revision = await asyncio.to_thread(_record)
         revision_id = revision["id"]
 
     technical_ready = bool(report.get("technical_ready"))
@@ -1198,12 +1205,15 @@ async def handle_apply_workspace_patch(args: dict[str, Any], ctx: ToolContext) -
     artifact_id = _latest_app_artifact_id(ctx)
     revision_id = None
     if artifact_id:
-        revision = ctx.storage.create_workspace_revision(
-            run_id=ctx.run_id,
-            app_id=artifact_id,
-            source="patch",
-            app_path=str(root),
-        )
+        def _record() -> dict:
+            with ctx.storage.workspace_mutation(artifact_id):
+                return ctx.storage.create_workspace_revision(
+                    run_id=ctx.run_id,
+                    app_id=artifact_id,
+                    source="patch",
+                    app_path=str(root),
+                )
+        revision = await asyncio.to_thread(_record)
         revision_id = revision["id"]
     return ToolResult(
         tool="apply_workspace_patch",

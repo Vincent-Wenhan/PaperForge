@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import shutil
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from difflib import unified_diff
@@ -251,21 +252,28 @@ async def restore_revision(
     import asyncio
 
     def mutate() -> dict:
-        try:
-            storage.restore_workspace_revision(revision_id, app_path)
-        except (OSError, ValueError) as exc:
-            raise HTTPException(status_code=409, detail=f"Could not restore workspace revision: {exc}") from exc
+        with storage.workspace_mutation(app_id):
+            try:
+                storage.restore_workspace_revision(revision_id, app_path)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=409, detail=f"Could not restore workspace revision: {exc}") from exc
 
-        restored = storage.create_workspace_revision(
-            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
-            app_id=app_id,
-            source="restore",
-            app_path=app_path,
-        )
-        return restored
+            try:
+                restored = storage.create_workspace_revision(
+                    run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
+                    app_id=app_id,
+                    source="restore",
+                    app_path=app_path,
+                )
+            except Exception:
+                # Revision insert failed after the workspace was rewritten: roll
+                # the files back to the restored revision's snapshot so the
+                # workspace and head revision never diverge.
+                storage.restore_workspace_revision(revision_id, app_path)
+                raise
+            return restored
 
-    with storage.workspace_mutation():
-        restored = await asyncio.to_thread(mutate)
+    restored = await asyncio.to_thread(mutate)
 
     artifact = storage.get_artifact(app_id)
     if artifact:
@@ -339,41 +347,53 @@ async def write_file(
 
     storage = get_storage()
 
-    # One per-process critical section covers read-current + compare-precondition
+    # One per-app critical section covers read-current + compare-precondition
     # + write + snapshot + revision insert, so two saves on the same base
-    # revision resolve to exactly one success and one 409.
+    # revision resolve to exactly one success and one 409. The sync lock is
+    # acquired and released inside the worker thread (never across an await).
     import asyncio
 
     def mutate() -> dict:
-        current_id = storage.head_workspace_revision(app_id)
-        # Precondition: null is legal only when there is no revision yet, or
-        # when force is set. A stale explicit id always conflicts.
-        if not req.force and req.base_revision_id != current_id:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "workspace_revision_conflict",
-                    "current_revision_id": current_id,
-                    "base_revision_id": req.base_revision_id,
-                    "message": "File was updated by the agent",
-                },
-            )
+        with storage.workspace_mutation(app_id):
+            current_id = storage.head_workspace_revision(app_id)
+            # Precondition: null is legal only when there is no revision yet, or
+            # when force is set. A stale explicit id always conflicts.
+            if not req.force and req.base_revision_id != current_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "workspace_revision_conflict",
+                        "current_revision_id": current_id,
+                        "base_revision_id": req.base_revision_id,
+                        "message": "File was updated by the agent",
+                    },
+                )
 
-        full_path.parent.mkdir(parents=True, exist_ok=True)
-        full_path.write_text(req.content, encoding="utf-8")
+            previous_content = full_path.read_text(encoding="utf-8") if full_path.exists() else None
+            try:
+                storage.write_text_atomic(full_path, req.content)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"Failed to write file: {exc}") from exc
 
-        # Snapshot + revision insert must succeed or the save must not be
-        # reported; create_workspace_revision raises OSError on failure.
-        revision = storage.create_workspace_revision(
-            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
-            app_id=app_id,
-            source="user",
-            app_path=app_path,
-        )
-        return revision
+            try:
+                revision = storage.create_workspace_revision(
+                    run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
+                    app_id=app_id,
+                    source="user",
+                    app_path=app_path,
+                )
+            except Exception:
+                # Snapshot/revision insert failed: roll the file back so the
+                # workspace and the revision head never diverge.
+                if previous_content is None:
+                    full_path.unlink(missing_ok=True)
+                else:
+                    storage.write_text_atomic(full_path, previous_content)
+                raise
 
-    with storage.workspace_mutation():
-        revision = await asyncio.to_thread(mutate)
+            return revision
+
+    revision = await asyncio.to_thread(mutate)
 
     artifact = storage.get_artifact(app_id)
     if artifact:
@@ -544,20 +564,34 @@ async def create_entry(
         raise HTTPException(status_code=400, detail="Entry type must be file or directory")
     full_path = _resolve_safe(app_path, req.path)
 
-    if req.type == "directory":
-        if full_path.exists():
-            raise HTTPException(status_code=409, detail="Entry already exists")
-        full_path.mkdir(parents=True, exist_ok=False)
-    else:
-        if full_path.exists():
-            raise HTTPException(status_code=409, detail="Entry already exists")
-        if full_path.suffix.lower() not in ALLOWED_EXTS:
-            raise HTTPException(status_code=403, detail=f"Unsupported file type: {full_path.suffix or '(none)'}")
-        _ensure_content_size(req.content)
-        full_path.parent.mkdir(parents=True, exist_ok=True)
-        full_path.write_text(req.content, encoding="utf-8")
+    storage = get_storage()
+    import asyncio
 
-    revision = _record_revision(app_id, app_path)
+    def mutate() -> dict:
+        with storage.workspace_mutation(app_id):
+            if full_path.exists():
+                raise HTTPException(status_code=409, detail="Entry already exists")
+
+            if req.type == "directory":
+                full_path.mkdir(parents=True, exist_ok=False)
+            else:
+                if full_path.suffix.lower() not in ALLOWED_EXTS:
+                    raise HTTPException(status_code=403, detail=f"Unsupported file type: {full_path.suffix or '(none)'}")
+                _ensure_content_size(req.content)
+                full_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    storage.write_text_atomic(full_path, req.content)
+                except OSError as exc:
+                    raise HTTPException(status_code=500, detail=f"Failed to write file: {exc}") from exc
+
+            try:
+                revision = _record_revision(app_id, app_path)
+            except Exception:
+                full_path.unlink(missing_ok=True)
+                raise
+            return revision
+
+    revision = await asyncio.to_thread(mutate)
     return {"path": req.path, "created": True, "revision_id": revision.get("id")}
 
 
@@ -576,12 +610,25 @@ async def rename_entry(
     new_path = _resolve_safe(app_path, req.new_path)
     if src.is_file() and new_path.suffix.lower() not in ALLOWED_EXTS:
         raise HTTPException(status_code=403, detail=f"Unsupported file type: {new_path.suffix or '(none)'}")
-    if new_path.exists():
-        raise HTTPException(status_code=409, detail="Target already exists")
 
-    new_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(src), str(new_path))
-    revision = _record_revision(app_id, app_path)
+    storage = get_storage()
+    import asyncio
+
+    def mutate() -> dict:
+        with storage.workspace_mutation(app_id):
+            if new_path.exists():
+                raise HTTPException(status_code=409, detail="Target already exists")
+
+            new_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(new_path))
+            try:
+                revision = _record_revision(app_id, app_path)
+            except Exception:
+                shutil.move(str(new_path), str(src))
+                raise
+            return revision
+
+    revision = await asyncio.to_thread(mutate)
     return {"path": str(new_path), "renamed": True, "revision_id": revision.get("id")}
 
 
@@ -592,11 +639,25 @@ async def delete_entry(app_id: str, file_path: str, run_id: str | None = None) -
     if not full_path.exists():
         raise HTTPException(status_code=404, detail="Not found")
 
-    if full_path.is_dir():
-        shutil.rmtree(full_path)
-    else:
-        full_path.unlink()
-    revision = _record_revision(app_id, app_path)
+    storage = get_storage()
+    import asyncio
+
+    def mutate() -> dict:
+        with storage.workspace_mutation(app_id):
+            was_dir = full_path.is_dir()
+            # Move to a sibling temp name first so a failed revision insert can
+            # restore it.
+            trash = full_path.with_name(full_path.name + f".tmp-{uuid.uuid4().hex[:8]}")
+            shutil.move(str(full_path), str(trash))
+            try:
+                revision = _record_revision(app_id, app_path)
+            except Exception:
+                shutil.move(str(trash), str(full_path))
+                raise
+            shutil.rmtree(trash) if was_dir else trash.unlink(missing_ok=True)
+            return revision
+
+    revision = await asyncio.to_thread(mutate)
     return {"path": file_path, "deleted": True, "revision_id": revision.get("id")}
 
 

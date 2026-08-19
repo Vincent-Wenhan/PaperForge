@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import uuid
@@ -218,15 +219,44 @@ class Storage:
         self._lock = threading.Lock()
         # Serializes an entire workspace mutation (precondition check + file
         # write + snapshot + revision insert) so two concurrent saves of the
-        # same app never interleave into a torn state.
-        self._workspace_lock = threading.Lock()
+        # same app never interleave into a torn state. Partitioned by app_id so
+        # distinct apps never serialize against each other.
+        self._workspace_locks: dict[str, threading.Lock] = {}
+        self._workspace_locks_guard = threading.Lock()
         self._init_db()
 
+    def _workspace_lock(self, app_id: str) -> threading.Lock:
+        with self._workspace_locks_guard:
+            lock = self._workspace_locks.get(app_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._workspace_locks[app_id] = lock
+            return lock
+
     @contextmanager
-    def workspace_mutation(self) -> Iterator[None]:
-        """Hold the per-process workspace lock across a save/restore mutation."""
-        with self._workspace_lock:
+    def workspace_mutation(self, app_id: str) -> Iterator[None]:
+        """Hold the per-app workspace lock across a save/restore mutation.
+
+        The lock is a plain ``threading.Lock``: callers MUST acquire and
+        release it inside a single worker thread (``asyncio.to_thread``), never
+        across an ``await`` boundary, or the event-loop thread will block.
+        """
+        with self._workspace_lock(app_id):
             yield
+
+    def write_text_atomic(self, path: Path, content: str) -> None:
+        """Write ``content`` to ``path`` via a same-directory temp file + os.replace.
+
+        os.replace is atomic on POSIX; on Windows it uses MoveFileEx(REPLACE_EXISTING).
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".tmp-{uuid.uuid4().hex[:8]}")
+        try:
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -1169,23 +1199,32 @@ class Storage:
             encoding="utf-8",
         )
         now = datetime.utcnow().isoformat()
-        with self._lock, self._conn() as conn:
-            conn.execute(
-                """INSERT INTO workspace_revisions
-                   (id, run_id, app_id, parent_revision_id, source,
-                    changed_files, snapshot_path, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    revision_id,
-                    run_id,
-                    app_id,
-                    parent_revision_id,
-                    source,
-                    json.dumps(changed_files, ensure_ascii=False),
-                    str(snapshot_path),
-                    now,
-                ),
-            )
+        try:
+            with self._lock, self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO workspace_revisions
+                       (id, run_id, app_id, parent_revision_id, source,
+                        changed_files, snapshot_path, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        revision_id,
+                        run_id,
+                        app_id,
+                        parent_revision_id,
+                        source,
+                        json.dumps(changed_files, ensure_ascii=False),
+                        str(snapshot_path),
+                        now,
+                    ),
+                )
+        except Exception:
+            # The revision insert failed: drop the now-orphaned snapshot so a
+            # later retry never observes a dangling snapshot file.
+            try:
+                snapshot_path.unlink()
+            except OSError:
+                pass
+            raise
         return {
             "id": revision_id,
             "revision_id": revision_id,
@@ -1253,23 +1292,30 @@ class Storage:
             encoding="utf-8",
         )
         now = datetime.utcnow().isoformat()
-        with self._lock, self._conn() as conn:
-            conn.execute(
-                """INSERT INTO workspace_revisions
-                   (id, run_id, app_id, parent_revision_id, source,
-                    changed_files, snapshot_path, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    revision_id,
-                    run_id,
-                    app_id,
-                    parent_revision_id,
-                    source,
-                    json.dumps(changed_files, ensure_ascii=False),
-                    str(snapshot_path),
-                    now,
-                ),
-            )
+        try:
+            with self._lock, self._conn() as conn:
+                conn.execute(
+                    """INSERT INTO workspace_revisions
+                       (id, run_id, app_id, parent_revision_id, source,
+                        changed_files, snapshot_path, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        revision_id,
+                        run_id,
+                        app_id,
+                        parent_revision_id,
+                        source,
+                        json.dumps(changed_files, ensure_ascii=False),
+                        str(snapshot_path),
+                        now,
+                    ),
+                )
+        except Exception:
+            try:
+                snapshot_path.unlink()
+            except OSError:
+                pass
+            raise
         return {
             "id": revision_id,
             "revision_id": revision_id,
@@ -1322,26 +1368,47 @@ class Storage:
         base = Path(app_path).resolve()
         blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
 
-        for path in base.rglob("*"):
-            if not path.is_file():
-                continue
-            relative = path.relative_to(base).parts
-            if any(part in blocked for part in relative):
-                continue
-            relative_key = "/".join(relative)
-            if relative_key not in snapshot:
-                path.unlink()
+        # Snapshot the current on-disk state first so a failure mid-restore can
+        # roll back to the pre-restore workspace rather than leaving it half
+        # overwritten.
+        before = self._snapshot_workspace(base)
 
-        for relative_key, content in snapshot.items():
-            target = (base / relative_key).resolve()
-            try:
-                target.relative_to(base)
-            except (ValueError, RuntimeError) as exc:
-                raise ValueError("Workspace snapshot contains an unsafe path") from exc
-            if any(part in blocked for part in target.relative_to(base).parts):
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(str(content), encoding="utf-8")
+        try:
+            for path in base.rglob("*"):
+                if not path.is_file():
+                    continue
+                relative = path.relative_to(base).parts
+                if any(part in blocked for part in relative):
+                    continue
+                relative_key = "/".join(relative)
+                if relative_key not in snapshot:
+                    path.unlink()
+
+            for relative_key, content in snapshot.items():
+                target = (base / relative_key).resolve()
+                try:
+                    target.relative_to(base)
+                except (ValueError, RuntimeError) as exc:
+                    raise ValueError("Workspace snapshot contains an unsafe path") from exc
+                if any(part in blocked for part in target.relative_to(base).parts):
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self.write_text_atomic(target, str(content))
+        except Exception:
+            # Roll back to the pre-restore state: restore every previously
+            # present file and delete any file the failed restore added.
+            current_keys = {
+                "/".join(p.relative_to(base).parts)
+                for p in base.rglob("*")
+                if p.is_file()
+                and not any(part in blocked for part in p.relative_to(base).parts)
+            }
+            for key in current_keys - set(before):
+                (base / key).unlink(missing_ok=True)
+            for key, content in before.items():
+                self.write_text_atomic(base / key, content)
+            raise
+
         return revision
 
     @staticmethod
