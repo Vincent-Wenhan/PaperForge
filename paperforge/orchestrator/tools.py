@@ -10,6 +10,7 @@ import json
 import asyncio
 import uuid
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from paperforge.llm.base import LLMClient, ToolDefinition
@@ -688,7 +689,7 @@ async def handle_generate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 app_path=output_dir,
             )
     revision = await asyncio.to_thread(_record)
-    await ctx.emit.artifact_created("nextjs_app", output_dir, artifact_id)
+    await ctx.emit.artifact_created("nextjs_app", output_dir, artifact_id, task_id=ctx.task_id)
 
     return ToolResult(
         ok=True,
@@ -765,8 +766,25 @@ async def handle_build_and_repair(args: dict[str, Any], ctx: ToolContext) -> Too
     from paperforge.agents.verifier import build_and_repair
 
     app_path = _resolve_app_path(args, ctx)
+    app_artifact_id = args.get("app_artifact_id")
     progress = ctx.progress()
     step_id = await progress.start(kind="build", title="Build and repair")
+
+    async def mutator(mutation: Callable[[], Any]) -> Any:
+        """Run a repair mutation + revision under one per-app lock in a worker."""
+        if not app_artifact_id:
+            return mutation()
+
+        def _run() -> dict:
+            return ctx.storage.mutate_workspace(
+                app_artifact_id,
+                str(app_path),
+                "repair",
+                mutation,
+                run_id=ctx.run_id,
+            )
+        return await asyncio.to_thread(_run)
+
     try:
         report = await build_and_repair(
             app_path=app_path,
@@ -774,6 +792,7 @@ async def handle_build_and_repair(args: dict[str, Any], ctx: ToolContext) -> Too
             llm=ctx.llm,
             storage=ctx.storage,
             max_attempts=min(max(int(args.get("max_attempts", 3)), 1), 3),
+            mutator=mutator,
         )
     except Exception as exc:
         await progress.fail(step_id, error=str(exc))
@@ -795,19 +814,12 @@ async def handle_build_and_repair(args: dict[str, Any], ctx: ToolContext) -> Too
         str(ctx.storage.reports_dir),
         artifact_id,
     )
-    app_artifact_id = args.get("app_artifact_id")
+    # Repair writes already record a revision per successful patch through the
+    # mutator; no trailing snapshot is needed. Report the latest repair revision.
     revision_id = None
     if app_artifact_id:
-        def _record() -> dict:
-            with ctx.storage.workspace_mutation(app_artifact_id):
-                return ctx.storage.create_workspace_revision(
-                    run_id=ctx.run_id,
-                    app_id=app_artifact_id,
-                    source="repair",
-                    app_path=app_path,
-                )
-        revision = await asyncio.to_thread(_record)
-        revision_id = revision["id"]
+        head = ctx.storage.head_workspace_revision(app_artifact_id)
+        revision_id = head
 
     technical_ready = bool(report.get("technical_ready"))
     product_ready = bool(report.get("product_ready"))
@@ -1190,8 +1202,29 @@ async def handle_apply_workspace_patch(args: dict[str, Any], ctx: ToolContext) -
     )
     progress = ctx.progress()
     step_id = await progress.start(kind="codegen", title="Applying workspace patch")
+    artifact_id = _latest_app_artifact_id(ctx)
+    revision_id = None
+
+    def _mutate() -> dict:
+        def apply_patch() -> list[str]:
+            return apply_workspace_patch(root, patch, SafeWorkspacePolicy())
+
+        if artifact_id:
+            revision = ctx.storage.mutate_workspace(
+                artifact_id,
+                str(root),
+                "patch",
+                apply_patch,
+                run_id=ctx.run_id,
+            )
+            changed = revision["_mutation_result"]
+        else:
+            changed = apply_patch()
+            revision = None
+        return {"changed": changed, "revision": revision}
+
     try:
-        changed = apply_workspace_patch(root, patch, SafeWorkspacePolicy())
+        result = await asyncio.to_thread(_mutate)
     except ValueError as exc:
         await progress.fail(step_id, error=str(exc))
         return ToolResult(
@@ -1200,21 +1233,13 @@ async def handle_apply_workspace_patch(args: dict[str, Any], ctx: ToolContext) -
             error=str(exc),
             code="patch_rejected",
         )
+
+    changed = result["changed"]
+    revision = result["revision"]
+    if revision:
+        revision_id = revision["id"]
     await progress.complete(step_id, summary=f"{len(changed)} files changed.")
 
-    artifact_id = _latest_app_artifact_id(ctx)
-    revision_id = None
-    if artifact_id:
-        def _record() -> dict:
-            with ctx.storage.workspace_mutation(artifact_id):
-                return ctx.storage.create_workspace_revision(
-                    run_id=ctx.run_id,
-                    app_id=artifact_id,
-                    source="patch",
-                    app_path=str(root),
-                )
-        revision = await asyncio.to_thread(_record)
-        revision_id = revision["id"]
     return ToolResult(
         tool="apply_workspace_patch",
         status=ToolStatus.SUCCEEDED,

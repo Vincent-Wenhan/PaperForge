@@ -348,6 +348,7 @@ async def build_and_repair(
     storage: Storage,
     *,
     max_attempts: int = MAX_REPAIR_ROUNDS,
+    mutator=None,
 ) -> dict[str, Any]:
     """Generate → Verify → Repair loop.
 
@@ -357,6 +358,11 @@ async def build_and_repair(
       3. Otherwise, snapshot the workspace, ask the LLM for a patch
          that fixes the top build/type/lint errors, apply it, and
          re-verify.
+
+    ``mutator`` (optional) is a callable ``mutator(mutation)`` that runs
+    ``mutation`` under the workspace mutation service (one worker thread, one
+    per-app lock, rolled back on failure) so repair writes and the resulting
+    revision are atomic with respect to any concurrent user save.
 
     The function always returns the most recent verification report,
     even if repair did not succeed within ``max_attempts``.
@@ -407,6 +413,7 @@ async def build_and_repair(
                 app_path=app_path,
                 report=report,
                 llm=llm,
+                mutator=mutator,
             )
             if not patched:
                 # Could not produce a patch; stop early to avoid wasting
@@ -426,6 +433,7 @@ async def _apply_repair_patch(
     app_path: Path,
     report: dict[str, Any],
     llm: LLMClient,
+    mutator=None,
 ) -> bool:
     """Ask the LLM for a patch that fixes the top errors in the report.
 
@@ -508,7 +516,10 @@ async def _apply_repair_patch(
         return False
 
     try:
-        apply_workspace_patch(app_path, patch, policy)
+        if mutator is not None:
+            await mutator(lambda: apply_workspace_patch(app_path, patch, policy))
+        else:
+            apply_workspace_patch(app_path, patch, policy)
     except ValueError as exc:
         logger.warning(f"Repair patch rejected by policy: {exc}")
         return False

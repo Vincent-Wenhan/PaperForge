@@ -7,7 +7,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -257,6 +257,61 @@ class Storage:
         finally:
             if tmp.exists():
                 tmp.unlink()
+
+    def _restore_snapshot(self, app_path: Path, snapshot: dict[str, str]) -> None:
+        """Overwrite the workspace with ``snapshot`` (bounded), deleting files
+        it no longer contains and writing back every tracked file. Used to roll
+        a failed mutation back to a pre-mutation capture."""
+        base = Path(app_path).resolve()
+        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+        current_keys = {
+            "/".join(p.relative_to(base).parts)
+            for p in base.rglob("*")
+            if p.is_file()
+            and not any(part in blocked for part in p.relative_to(base).parts)
+        }
+        for key in current_keys - set(snapshot):
+            (base / key).unlink(missing_ok=True)
+        for key, content in snapshot.items():
+            self.write_text_atomic(base / key, content)
+
+    def mutate_workspace(
+        self,
+        app_id: str,
+        app_path: str | Path,
+        source: str,
+        mutation: Callable[[], Any],
+        *,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Run a workspace mutation and record a revision atomically.
+
+        Runs entire sequence — pre-mutation snapshot, mutation, revision insert,
+        and rollback — under the per-app workspace lock, which the caller MUST
+        invoke inside ``asyncio.to_thread`` (never across an await). On any
+        failure the workspace is rolled back to the pre-mutation snapshot and the
+        head revision is left unchanged (no event is emitted by this service).
+
+        ``mutation`` performs the actual file writes and returns an optional
+        payload that callers surface (e.g. a changed-file list). The revision is
+        created afterward so its snapshot reflects the post-mutation state.
+        """
+        base = Path(app_path).resolve()
+        with self.workspace_mutation(app_id):
+            before = self._snapshot_workspace(base)
+            result = mutation()
+            try:
+                revision = self.create_workspace_revision(
+                    run_id=run_id,
+                    app_id=app_id,
+                    source=source,
+                    app_path=base,
+                )
+            except Exception:
+                self._restore_snapshot(base, before)
+                raise
+        revision["_mutation_result"] = result
+        return revision
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -1395,18 +1450,7 @@ class Storage:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 self.write_text_atomic(target, str(content))
         except Exception:
-            # Roll back to the pre-restore state: restore every previously
-            # present file and delete any file the failed restore added.
-            current_keys = {
-                "/".join(p.relative_to(base).parts)
-                for p in base.rglob("*")
-                if p.is_file()
-                and not any(part in blocked for part in p.relative_to(base).parts)
-            }
-            for key in current_keys - set(before):
-                (base / key).unlink(missing_ok=True)
-            for key, content in before.items():
-                self.write_text_atomic(base / key, content)
+            self._restore_snapshot(base, before)
             raise
 
         return revision
