@@ -137,6 +137,9 @@ function ToolRow({ item }: { item: Extract<ActivityItem, { kind: "tool" }> }) {
 
 function ChangeSetRow({ item, onOpen }: { item: Extract<ActivityItem, { kind: "changeSet" }>; onOpen?: (t: WorkbenchTarget) => void }) {
   const source = item.source === "restore" ? "restore" : "user";
+  const summary =
+    item.summary ??
+    `Changed ${item.fileCount} file${item.fileCount === 1 ? "" : "s"} · +${item.additions} −${item.deletions}`;
   return (
     <button
       onClick={() => onOpen?.({ tab: "changes", revisionId: item.revisionId })}
@@ -145,8 +148,13 @@ function ChangeSetRow({ item, onOpen }: { item: Extract<ActivityItem, { kind: "c
       <span className="text-green-600">✦</span>
       <span className="font-medium">{item.title}</span>
       <span className="text-muted-foreground">
-        {source === "restore" ? "restored" : "edited"} · {item.fileCount} file{item.fileCount === 1 ? "" : "s"}
+        {source === "restore" ? "restored" : "edited"} · {summary}
       </span>
+      {item.verificationStatus && (
+        <span className={item.verificationStatus === "passed" ? "text-green-600" : "text-destructive"}>
+          · {item.verificationStatus === "passed" ? "Build passed" : "Checks failed"}
+        </span>
+      )}
     </button>
   );
 }

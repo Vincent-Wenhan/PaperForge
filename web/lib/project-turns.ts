@@ -69,6 +69,8 @@ export type ActivityItem = {
       fileCount: number;
       additions: number;
       deletions: number;
+      summary?: string;
+      verificationStatus?: "passed" | "failed";
       title: string;
     }
 );
@@ -231,6 +233,21 @@ function buildActivities(
   const eventTimestamp = (e: Event): string | undefined =>
     normalizeEventTimestamp(e.ts);
 
+  // Colocate each verification.completed with the change set it verifies. The
+  // revision_id on the event (set by run_incremental_checks) links a check to
+  // the save that triggered it; rendered as "Build passed" / "Checks failed".
+  const verificationByRevision = new Map<string, { passed: boolean; reportId?: string }>();
+  for (const event of events) {
+    if (event.type !== "verification.completed") continue;
+    const d = event.data ?? {};
+    const rev = typeof d.revision_id === "string" ? d.revision_id : undefined;
+    if (!rev) continue;
+    verificationByRevision.set(rev, {
+      passed: d.passed === true,
+      reportId: typeof d.report_id === "string" ? d.report_id : undefined,
+    });
+  }
+
   for (const event of events) {
     const data = event.data ?? {};
     switch (event.type) {
@@ -281,15 +298,22 @@ function buildActivities(
         const inner = (data.data ?? {}) as Record<string, any>;
         const revisionId = typeof inner.revision_id === "string" ? inner.revision_id : undefined;
         if (!revisionId) break;
+        const changeId = `changeset:${revisionId}`;
+        // A verification.completed scoped to this revision stamps pass/fail
+        // onto the change set (Build passed / Checks failed) instead of leaving
+        // the check result as a separate, unlinked activity row.
+        const verification = verificationByRevision.get(revisionId);
         items.push({
           type: "changeSet",
           kind: "changeSet",
-          id: `changeset:${revisionId}`,
+          id: changeId,
           revisionId,
           source: typeof inner.source === "string" ? inner.source : "user",
           fileCount: Array.isArray(inner.changed_files) ? inner.changed_files.length : 1,
-          additions: 0,
-          deletions: 0,
+          additions: typeof inner.additions === "number" ? inner.additions : 0,
+          deletions: typeof inner.deletions === "number" ? inner.deletions : 0,
+          summary: typeof inner.summary === "string" ? inner.summary : undefined,
+          verificationStatus: verification?.passed === undefined ? undefined : verification.passed ? "passed" : "failed",
           title: "Workspace updated",
           status: "completed",
           timestamp: eventTimestamp(event),
