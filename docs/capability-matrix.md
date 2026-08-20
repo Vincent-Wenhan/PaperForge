@@ -46,6 +46,17 @@
 | Monaco 代码编辑 + 文件树 | `mock-tested` | `web/components/__tests__/FileRenameDelete.test.tsx` · `PreviewWorkspace.test.tsx` |
 | 审批卡片（HITL） | `mock-tested` | `tests/unit/test_approval_policy.py` · `tests/test_approvals_api.py` · `tests/test_approval_checkpoint.py` |
 
+## 会话管理（PR-5A）
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 会话 keyset 分页 + 稳定排序（pinned/activity/created/id） | `mock-tested` | `tests/unit/test_list_runs_paginated.py` · `tests/integration/test_runs_list_contract.py` |
+| 服务端搜索 / 状态 / 文献关联过滤（q/status/paper_id/archived） | `mock-tested` | `tests/integration/test_runs_list_contract.py` |
+| 产品级状态投影（working/waiting_for_you/failed/preview_ready） | `mock-tested` | `tests/unit/test_list_runs_paginated.py` · `web/lib/__tests__/presentation.test.ts` |
+| 会话分组（Pinned/Today/Previous 7 days/Older）+ 归档 | `mock-tested` | `web/e2e/sessions.spec.ts` |
+| Rename/Archive/Delete 可访问 Dialog（无 window.confirm） | `mock-tested` | `web/components/__tests__/RunActionDialogs.test.tsx` · `web/e2e/sessions.spec.ts` |
+| useRunList 客户端 cursor 分页（seq 防竞态） | `mock-tested` | `web/lib/__tests__/useRunList.test.ts` |
+
 ## Workbench 修改闭环（PR-4）
 
 | 能力 | 状态 | 证据 |
