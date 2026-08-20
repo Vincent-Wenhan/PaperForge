@@ -25,7 +25,7 @@ async function seedStreamingRun(page: Page, { tasks }: { tasks: unknown[] }) {
       await route.fulfill({ json: run });
       return;
     }
-    await route.fulfill({ json: [run] });
+    await route.fulfill({ json: { items: [run], has_more: false, next_cursor: null } });
   });
   await page.route("**/api/runs/run_stream_e2e/state", async (route) => {
     await route.fulfill({
@@ -120,7 +120,7 @@ async function seedGeneratedRun(page: Page) {
       await route.fulfill({ json: run });
       return;
     }
-    await route.fulfill({ json: [run] });
+    await route.fulfill({ json: { items: [run], has_more: false, next_cursor: null } });
   });
 
   // The prior turn's edit step is already in the conversation history: it

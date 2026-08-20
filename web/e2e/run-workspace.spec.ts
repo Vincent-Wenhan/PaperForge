@@ -35,7 +35,7 @@ test("new run opens without a workspace 404", async ({ page }) => {
       await route.fulfill({ json: run });
       return;
     }
-    await route.fulfill({ json: [] });
+    await route.fulfill({ json: { items: [], has_more: false, next_cursor: null } });
   });
   await page.route("**/api/runs/run_e2e/state", async (route) => {
     await route.fulfill({

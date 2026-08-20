@@ -54,7 +54,7 @@ function seedRun(
     page.route("**/api/runs", (r) =>
       r.request().method() === "POST"
         ? r.fulfill({ json: run })
-        : r.fulfill({ json: [run] }),
+        : r.fulfill({ json: { items: [run], has_more: false, next_cursor: null } }),
     ),
     page.route("**/api/runs/run_layout_e2e/state", (r) =>
       r.fulfill({

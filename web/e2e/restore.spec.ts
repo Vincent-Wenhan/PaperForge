@@ -38,7 +38,7 @@ async function seedRun(page: Page) {
   await page.route("**/api/runs", (r) =>
     r.request().method() === "POST"
       ? r.fulfill({ json: RUN })
-      : r.fulfill({ json: [RUN] }),
+      : r.fulfill({ json: { items: [RUN], has_more: false, next_cursor: null } }),
   );
   await page.route("**/api/runs/run_restore_e2e/state", (r) =>
     r.fulfill({
