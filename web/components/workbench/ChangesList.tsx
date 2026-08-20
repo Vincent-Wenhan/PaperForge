@@ -13,14 +13,16 @@ export function ChangesList({
   selectedFilePath,
   onRestore,
   restoring,
+  refreshToken,
   onSelectRevision,
 }: {
   appArtifactId?: string;
   runId?: string;
   selectedRevisionId?: string | null;
   selectedFilePath?: string | null;
-  onRestore?: (revisionId: string, targetAppId: string) => void;
+  onRestore?: (revisionId: string, targetAppId: string) => Promise<void>;
   restoring?: boolean;
+  refreshToken?: number;
   onSelectRevision?: (revisionId: string) => void;
 }) {
   const [revisions, setRevisions] = useState<Revision[]>([]);
@@ -38,7 +40,8 @@ export function ChangesList({
       return;
     }
     reload();
-  }, [appArtifactId, runId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appArtifactId, runId, refreshToken]);
 
   if (revisions.length === 0) {
     return (
@@ -87,7 +90,7 @@ function RevisionRow({
   onRestored: () => void;
   autoOpen?: boolean;
   selectedFilePath?: string;
-  onRestore?: (revisionId: string, targetAppId: string) => void;
+  onRestore?: (revisionId: string, targetAppId: string) => Promise<void>;
   restoring?: boolean;
   onSelectRevision?: (revisionId: string) => void;
 }) {
@@ -130,11 +133,16 @@ function RevisionRow({
   );
 
   const restore = async () => {
-    // The restore API call + toast + sync lives in PreviewPanel.handleRestore;
-    // ChangesList only notifies so a single click triggers exactly one restore.
-    onRestore?.(revision.id, appArtifactId);
-    onRestored();
-    setPendingDirty(false);
+    // One click -> exactly one restore POST. Only reload the revision list
+    // after the restore resolves; a failure leaves the list and the pending
+    // confirm untouched (PreviewPanel owns the error toast).
+    try {
+      await onRestore?.(revision.id, appArtifactId);
+      onRestored();
+      setPendingDirty(false);
+    } catch {
+      // No reload, no close; the error is surfaced by PreviewPanel.
+    }
   };
 
   const confirmRestore = () => {

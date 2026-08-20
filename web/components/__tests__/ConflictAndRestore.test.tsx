@@ -223,12 +223,65 @@ describe("ChangesList", () => {
     getAppRevisionDiffMock.mockResolvedValue({
       files: [{ path: "app/page.tsx", status: "modified", additions: 2, deletions: 1, patch: "@@" }],
     });
-    render(<ChangesList appArtifactId="app_1" runId="run_1" onRestore={() => {}} onSelectRevision={() => {}} />);
+    render(<ChangesList appArtifactId="app_1" runId="run_1" onRestore={async () => {}} onSelectRevision={() => {}} />);
     await waitFor(() => expect(screen.getByText("user revision")).toBeInTheDocument());
     await userEvent.click(screen.getByText("user revision"));
     await waitFor(() => expect(screen.getByText("Restore checkpoint")).toBeInTheDocument());
     await userEvent.click(screen.getByText("Restore checkpoint"));
     // dirty confirm appears (no window.confirm)
+    expect(screen.getByText(/discard unsaved/i)).toBeInTheDocument();
+  });
+
+  it("one restore click performs one restore POST and reloads revisions on success", async () => {
+    listAppRevisionsMock.mockResolvedValue({
+      revisions: [{ id: "rev_1", source: "user", changed_files: ["app/page.tsx"], created_at: "t" }],
+    });
+    getAppRevisionDiffMock.mockResolvedValue({
+      files: [{ path: "app/page.tsx", status: "modified", additions: 2, deletions: 1, patch: "@@" }],
+    });
+    const onRestore = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ChangesList
+        appArtifactId="app_1"
+        runId="run_1"
+        onRestore={onRestore}
+        onSelectRevision={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("user revision")).toBeInTheDocument());
+    await userEvent.click(screen.getByText("user revision"));
+    await waitFor(() => expect(screen.getByText("Restore checkpoint")).toBeInTheDocument());
+    await userEvent.click(screen.getByText("Restore checkpoint"));
+    await userEvent.click(screen.getByText("Restore"));
+
+    await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
+    // The revision list reloaded after the restore resolved.
+    expect(listAppRevisionsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed restore does not reload or close the confirm", async () => {
+    listAppRevisionsMock.mockResolvedValue({
+      revisions: [{ id: "rev_1", source: "user", changed_files: ["app/page.tsx"], created_at: "t" }],
+    });
+    getAppRevisionDiffMock.mockResolvedValue({ files: [] });
+    const onRestore = vi.fn().mockRejectedValue(new Error("boom"));
+    render(
+      <ChangesList
+        appArtifactId="app_1"
+        runId="run_1"
+        onRestore={onRestore}
+        onSelectRevision={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("user revision")).toBeInTheDocument());
+    await userEvent.click(screen.getByText("user revision"));
+    await waitFor(() => expect(screen.getByText("Restore checkpoint")).toBeInTheDocument());
+    await userEvent.click(screen.getByText("Restore checkpoint"));
+    await userEvent.click(screen.getByText("Restore"));
+
+    await waitFor(() => expect(onRestore).toHaveBeenCalledTimes(1));
+    // No reload beyond the initial load, and the dirty confirm is still present.
+    expect(listAppRevisionsMock).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/discard unsaved/i)).toBeInTheDocument();
   });
 });

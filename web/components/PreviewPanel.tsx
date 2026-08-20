@@ -60,6 +60,7 @@ export function PreviewPanel() {
   const [testsArtifactId, setTestsArtifactId] = useState<string | null>(null);
   const [artifactsArtifactId, setArtifactsArtifactId] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [changesRefreshToken, setChangesRefreshToken] = useState(0);
 
   const { tree, currentRevisionId, refreshTree, treeError } = useWorkspace(
     appArtifactId,
@@ -129,7 +130,10 @@ export function PreviewPanel() {
   const handleSave = useCallback(
     async (path: string) => {
       const result = await saveFile(path);
-      if (result.ok) scheduleIncrementalCheck(result.revisionId);
+      if (result.ok) {
+        scheduleIncrementalCheck(result.revisionId);
+        setChangesRefreshToken((n) => n + 1);
+      }
     },
     [saveFile, scheduleIncrementalCheck],
   );
@@ -166,6 +170,7 @@ export function PreviewPanel() {
         refreshPreview();
       } catch (err) {
         toast({ title: "Restore failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+        throw err;
       } finally {
         setRestoring(false);
       }
@@ -240,6 +245,7 @@ export function PreviewPanel() {
             selectedFilePath={changesFilePath}
             onRestore={handleRestore}
             restoring={restoring}
+            refreshToken={changesRefreshToken}
             onSelectRevision={setChangesRevisionId}
           />
         )}
