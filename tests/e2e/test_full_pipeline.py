@@ -70,7 +70,7 @@ def test_api_full_workflow(client):
 
     r = client.get("/api/runs")
     assert r.status_code == 200
-    assert any(r["id"] == run_id for r in r.json())
+    assert any(item["id"] == run_id for item in r.json()["items"])
 
     r = client.get(f"/api/runs/{run_id}")
     assert r.status_code == 200

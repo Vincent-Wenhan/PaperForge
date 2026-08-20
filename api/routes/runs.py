@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from paperforge.orchestrator.events import EventEmitter, get_event_manager
@@ -25,6 +27,10 @@ ACTIVITY_EVENT_TYPES = [
     "verification.completed",
     "artifact.updated",
 ]
+
+# Allowlisted product-status filters for GET /api/runs. Anything outside this
+# set is a 400; an unrecognized status must never fall through to a raw match.
+PRODUCT_STATUS_FILTERS = {"working", "waiting_for_you", "failed", "preview_ready"}
 
 
 class RunCreate(BaseModel):
@@ -46,6 +52,13 @@ class Run(BaseModel):
     last_message_at: str | None = None
     created_at: str
     updated_at: str
+    product_status: str | None = None
+
+
+class RunListResponse(BaseModel):
+    items: list[Run]
+    next_cursor: str | None = None
+    has_more: bool = False
 
 
 def _to_run(row: dict) -> Run:
@@ -59,6 +72,7 @@ def _to_run(row: dict) -> Run:
         last_message_at=row.get("last_message_at"),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        product_status=row.get("product_status"),
     )
 
 
@@ -154,6 +168,29 @@ def _to_event(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _encode_cursor(row: dict) -> str:
+    payload = json.dumps(
+        [
+            bool(row.get("pinned", 0)),
+            row.get("last_message_at") or row.get("created_at"),
+            row.get("created_at"),
+            row.get("id"),
+        ]
+    )
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+
+
+def _decode_cursor(raw: str) -> tuple:
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    if not isinstance(data, list) or len(data) != 4:
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    return tuple(data)
+
+
 @router.post("", response_model=Run)
 async def create_run(req: RunCreate) -> Run:
     storage = get_storage()
@@ -165,16 +202,53 @@ async def create_run(req: RunCreate) -> Run:
     return _to_run(run)
 
 
-@router.get("", response_model=list[Run])
+@router.get("", response_model=RunListResponse)
 async def list_runs(
-    limit: int = 50,
-    offset: int = 0,
-    query: str | None = None,
+    q: str | None = None,
+    status: str | None = None,
+    paper_id: str | None = None,
     archived: bool = False,
-) -> list[Run]:
+    cursor: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+) -> RunListResponse:
     storage = get_storage()
-    rows = storage.list_runs(limit=limit, offset=offset, query=query, archived=archived)
-    return [_to_run(r) for r in rows]
+    if status is not None and status not in PRODUCT_STATUS_FILTERS:
+        raise HTTPException(status_code=400, detail="Invalid status filter")
+    cur = _decode_cursor(cursor) if cursor else None
+    rows = storage.list_runs_paginated(
+        limit=limit,
+        cursor=cur,
+        query=q,
+        status=status,
+        paper_id=paper_id,
+        archived=archived,
+    )
+    items = [_to_run(r) for r in rows]
+    has_more = len(items) == limit and len(items) > 0
+    # Fetch one extra row so has_more is exact rather than assumed when the
+    # page is exactly full. Re-querying keeps the projection authoritative.
+    if has_more:
+        probe = storage.list_runs_paginated(
+            limit=1,
+            cursor=(
+                bool(items[-1].pinned),
+                items[-1].last_message_at or items[-1].created_at,
+                items[-1].created_at,
+                items[-1].id,
+            ),
+            query=q,
+            status=status,
+            paper_id=paper_id,
+            archived=archived,
+        )
+        has_more = len(probe) > 0
+    next_cursor = _encode_cursor(dict(
+        id=items[-1].id,
+        pinned=items[-1].pinned,
+        last_message_at=items[-1].last_message_at,
+        created_at=items[-1].created_at,
+    )) if has_more else None
+    return RunListResponse(items=items, next_cursor=next_cursor, has_more=has_more)
 
 
 @router.get("/{run_id}", response_model=Run)

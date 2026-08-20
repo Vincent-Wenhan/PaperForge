@@ -182,12 +182,58 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_run_events_run_seq
     ON run_events(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tasks_run ON tasks(run_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_run_papers_paper ON run_papers(paper_id);
+CREATE INDEX IF NOT EXISTS idx_runs_activity ON runs(pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workspace_revisions_app
     ON workspace_revisions(app_id, created_at DESC);
 """
 
 # Kept for compatibility; new init uses SCHEMA_SQL_TABLES + SCHEMA_SQL_INDEXES.
 SCHEMA_SQL = SCHEMA_SQL_TABLES + SCHEMA_SQL_INDEXES
+
+
+def _escape_like(token: str) -> str:
+    """Escape LIKE wildcards so a search query is matched literally."""
+    return (
+        token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+
+
+# Projected product status: the category a run belongs in for the sidebar, in
+# priority order. Derived in SQL from the raw run status + its current task
+# state, so no internal `active`/`init`/`phase` value ever reaches the UI.
+_PRODUCT_STATUS_CASE = """
+    CASE
+      WHEN r.status IN ('running') THEN 'working'
+      WHEN r.status = 'waiting_user' THEN 'waiting_for_you'
+      WHEN r.status = 'error' THEN 'failed'
+      WHEN r.status = 'active'
+           AND EXISTS (SELECT 1 FROM tasks t
+                       WHERE t.run_id = r.id AND t.status = 'waiting_user')
+           THEN 'waiting_for_you'
+      WHEN r.status = 'active'
+           AND EXISTS (SELECT 1 FROM tasks t
+                       WHERE t.run_id = r.id AND t.status IN ('queued', 'running'))
+           THEN 'working'
+      WHEN r.status = 'completed' THEN 'preview_ready'
+      ELSE NULL
+    END
+"""
+
+# status filter -> the SQL predicate that selects exactly that projected state.
+# Valid filter values are validated in the route; only known keys are indexed.
+PRODUCT_STATUS_SQL: dict[str, str] = {
+    "working": (
+        "(r.status = 'running' OR (r.status = 'active' AND EXISTS"
+        " (SELECT 1 FROM tasks t WHERE t.run_id = r.id AND t.status IN ('queued','running'))))"
+    ),
+    "waiting_for_you": (
+        "(r.status = 'waiting_user' OR (r.status = 'active' AND EXISTS"
+        " (SELECT 1 FROM tasks t WHERE t.run_id = r.id AND t.status = 'waiting_user')))"
+    ),
+    "failed": "(r.status = 'error')",
+    "preview_ready": "(r.status = 'completed')",
+}
 
 
 class Storage:
@@ -405,32 +451,69 @@ class Storage:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_runs(
+    def list_runs_paginated(
         self,
+        *,
         limit: int = 50,
-        offset: int = 0,
+        cursor: tuple | None = None,
         query: str | None = None,
+        status: str | None = None,
+        paper_id: str | None = None,
         archived: bool = False,
     ) -> list[dict[str, Any]]:
-        # Filtering in SQL instead of LIMIT/OFFSET then Python-side.
-        clauses: list[str] = []
+        """List runs with keyset pagination and product-status projection.
+
+        Sort order is stable and total: pinned DESC, activity DESC
+        (COALESCE(last_message_at, created_at)), created_at DESC, id DESC.
+        `cursor` is the (pinned, activity, created_at, id) tuple of the last
+        row already returned; the next page starts strictly after it.
+
+        `status` filters on the projected product status, not the raw run
+        status stored in the DB. Both are computed in SQL so the same
+        expression drives filtering and ordering.
+        """
+        where_parts: list[str] = ["1=1"]
         params: list[Any] = []
         if archived:
-            clauses.append("archived_at IS NOT NULL")
+            where_parts.append("r.archived_at IS NOT NULL")
         else:
-            clauses.append("archived_at IS NULL")
+            where_parts.append("r.archived_at IS NULL")
         if query:
-            clauses.append("(title LIKE ? OR id LIKE ?)")
-            token = f"%{query}%"
+            where_parts.append("(r.title LIKE ? ESCAPE '\\' OR r.id LIKE ? ESCAPE '\\')")
+            token = f"%{_escape_like(query)}%"
             params.extend([token, token])
-        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.extend([limit, offset])
-        sql = f"""
-            SELECT * FROM runs
-            {where}
-            ORDER BY COALESCE(last_message_at, updated_at) DESC
-            LIMIT ? OFFSET ?
+        if paper_id:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM run_papers rp WHERE rp.run_id = r.id AND rp.paper_id = ?)"
+            )
+            params.append(paper_id)
+        if status:
+            where_parts.append("(" + PRODUCT_STATUS_SQL[status] + ")")
+        if cursor is not None:
+            cp, ca, cc, cid = cursor
+            where_parts.append(
+                "(r.pinned < ? OR "
+                "(r.pinned = ? AND COALESCE(r.last_message_at, r.created_at) < ?) OR "
+                "(r.pinned = ? AND COALESCE(r.last_message_at, r.created_at) = ? AND r.created_at < ?) OR "
+                "(r.pinned = ? AND COALESCE(r.last_message_at, r.created_at) = ? AND r.created_at = ? AND r.id < ?))"
+            )
+            params.extend([cp, cp, ca, cp, ca, cc, cp, ca, cc, cid])
+        where = " WHERE " + " AND ".join(where_parts)
+
+        order = """
+            ORDER BY r.pinned DESC,
+                     COALESCE(r.last_message_at, r.created_at) DESC,
+                     r.created_at DESC,
+                     r.id DESC
         """
+        sql = f"""
+            SELECT r.*, ({_PRODUCT_STATUS_CASE}) AS product_status
+            FROM runs r
+            {where}
+            {order}
+            LIMIT ?
+        """
+        params.append(limit)
         with self._conn() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [dict(r) for r in rows]

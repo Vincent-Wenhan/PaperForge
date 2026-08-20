@@ -18,7 +18,7 @@ def test_create_and_get_run(storage: Storage):
 def test_list_runs_ordered(storage: Storage):
     storage.create_run("run_a", "A")
     storage.create_run("run_b", "B")
-    runs = storage.list_runs()
+    runs = storage.list_runs_paginated()
     assert len(runs) >= 2
 
 

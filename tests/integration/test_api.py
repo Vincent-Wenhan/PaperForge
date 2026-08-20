@@ -25,7 +25,10 @@ def test_create_and_list_runs():
 
     r = client.get("/api/runs")
     assert r.status_code == 200
-    assert any(r["id"] == run_id for r in r.json())
+    body = r.json()
+    assert isinstance(body, dict)
+    assert "items" in body and "has_more" in body
+    assert any(item["id"] == run_id for item in body["items"])
 
 
 def test_get_run_by_id():
