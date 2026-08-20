@@ -31,3 +31,18 @@ export function runStatusLabel(status: string | undefined | null): string {
   if (!status) return "Active";
   return RUN_STATUS_LABEL[status] ?? status;
 }
+
+// Product-level session states (PR-5A). Raw internal statuses (active, init,
+// running, waiting_user, error) are never surfaced; only the projected
+// product_status drives the sidebar label.
+const PRODUCT_STATUS_LABEL: Record<string, string> = {
+  working: "Working",
+  waiting_for_you: "Needs your input",
+  failed: "Failed",
+  preview_ready: "Preview ready",
+};
+
+export function productStatusLabel(status: string | undefined | null): string {
+  if (!status) return "Ready";
+  return PRODUCT_STATUS_LABEL[status] ?? "Ready";
+}

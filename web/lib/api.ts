@@ -1,4 +1,4 @@
-import type { ApiApproval, ApiArtifact, ApiMessage, ApiPaper, ApiRun, ApiSandbox, ApiTask } from "./api/types";
+import type { ApiApproval, ApiArtifact, ApiMessage, ApiPaper, ApiRun, ApiRunListResponse, ApiSandbox, ApiTask } from "./api/types";
 import type { RunSession, Task } from "./contracts";
 export type { ApiTask } from "./api/types";
 
@@ -123,8 +123,23 @@ export const api = {
   createRun: async (title?: string): Promise<ApiRun> => {
     return postJson<ApiRun>("/api/runs", { title });
   },
-  listRuns: async (): Promise<ApiRun[]> => {
-    return getJson<ApiRun[]>("/api/runs");
+  listRuns: async (params?: {
+    q?: string;
+    status?: string;
+    paper_id?: string;
+    archived?: boolean;
+    cursor?: string;
+    limit?: number;
+  }): Promise<ApiRunListResponse> => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.paper_id) qs.set("paper_id", params.paper_id);
+    if (params?.archived) qs.set("archived", "true");
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const tail = qs.toString();
+    return getJson<ApiRunListResponse>(`/api/runs${tail ? `?${tail}` : ""}`);
   },
   getRun: async (id: string): Promise<ApiRun> => {
     return getJson<ApiRun>(`/api/runs/${id}`);

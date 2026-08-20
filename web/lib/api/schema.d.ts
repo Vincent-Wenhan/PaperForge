@@ -1114,6 +1114,20 @@ export interface components {
             created_at: string;
             /** Updated At */
             updated_at: string;
+            /**
+             * Product Status
+             * @default null
+             */
+            product_status?: string | null;
+        };
+        /** RunListResponse */
+        RunListResponse: {
+            /** Items */
+            items: import("./schema").components["schemas"]["Run"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Has More */
+            has_more: boolean;
         };
         /** RunCreate */
         RunCreate: {

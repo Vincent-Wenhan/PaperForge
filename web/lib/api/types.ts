@@ -11,6 +11,7 @@ import type { components as RawComponents } from "./schema";
 type Components = RawComponents["schemas"];
 
 export type ApiRun = Components["Run"];
+export type ApiRunListResponse = Components["RunListResponse"];
 export type ApiRunCreate = Components["RunCreate"];
 export type ApiRunUpdate = Components["RunUpdate"];
 export type ApiTaskCreate = Components["TaskCreate"];

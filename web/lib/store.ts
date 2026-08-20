@@ -32,6 +32,7 @@ export interface Run {
   last_message_at?: string | null;
   created_at: string;
   updated_at: string;
+  product_status?: string | null;
 }
 
 export interface Paper {
