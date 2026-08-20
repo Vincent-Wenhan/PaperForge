@@ -6,7 +6,6 @@ import { api, triggerBrowserDownload } from "@/lib/api";
 import type { ApiPaper } from "@/lib/api/types";
 import { Sidebar } from "@/components/Sidebar";
 import { CapabilityCardView } from "@/components/CapabilityCardView";
-import type { Run } from "@/lib/store";
 
 interface PaperDetail {
   paper: ApiPaper;
@@ -25,18 +24,14 @@ function formatDate(s?: string | null): string {
 export default function PaperDetailPage() {
   const params = useParams<{ paperId: string }>();
   const router = useRouter();
-  const [runs, setRuns] = useState<Run[]>([]);
   const [papers, setPapers] = useState<ApiPaper[]>([]);
   const [data, setData] = useState<PaperDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const loadAll = useCallback(() => {
-    Promise.all([api.listRuns(), api.listLibrary()])
-      .then(([runsResp, libResp]) => {
-        setRuns(runsResp);
-        setPapers(libResp.papers || []);
-      })
+    api.listLibrary()
+      .then((libResp) => setPapers(libResp.papers || []))
       .catch(console.error);
   }, []);
 
@@ -61,7 +56,6 @@ export default function PaperDetailPage() {
 
   const handleNewRun = async () => {
     const run = await api.createRun("New Run");
-    setRuns((prev) => [run, ...prev]);
     router.push(`/runs/${run.id}`);
   };
 
@@ -82,7 +76,6 @@ export default function PaperDetailPage() {
     return (
       <div className="flex h-screen w-screen overflow-hidden">
         <Sidebar
-          runs={runs}
           library={papers}
           onNewRun={handleNewRun}
           onSelectRun={(id) => router.push(`/runs/${id}`)}
@@ -101,7 +94,6 @@ export default function PaperDetailPage() {
     return (
       <div className="flex h-screen w-screen overflow-hidden">
         <Sidebar
-          runs={runs}
           library={papers}
           onNewRun={handleNewRun}
           onSelectRun={(id) => router.push(`/runs/${id}`)}
@@ -118,14 +110,10 @@ export default function PaperDetailPage() {
 
   const { paper, capability_card } = data;
   const card = capability_card || {};
-  const referencedRuns = runs.filter(
-    (r) => (paper.title && r.title?.includes(paper.title)) || false
-  );
 
   return (
     <div className="flex h-screen w-screen overflow-hidden">
       <Sidebar
-        runs={runs}
         library={papers}
         onNewRun={handleNewRun}
         onSelectRun={(id) => router.push(`/runs/${id}`)}
@@ -176,33 +164,6 @@ export default function PaperDetailPage() {
               <div className="border border-dashed border-border rounded-md p-4 text-sm text-muted-foreground">
                 No capability card generated yet.
               </div>
-            )}
-          </section>
-
-          <section className="space-y-2">
-            <h2 className="text-sm font-semibold text-muted-foreground uppercase">
-              Referenced Runs
-            </h2>
-            {referencedRuns.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No runs reference this paper.
-              </p>
-            ) : (
-              <ul className="border border-border rounded-md divide-y divide-border">
-                {referencedRuns.map((r) => (
-                  <li key={r.id}>
-                    <button
-                      onClick={() => router.push(`/runs/${r.id}`)}
-                      className="w-full text-left px-3 py-2 hover:bg-accent flex justify-between items-center"
-                    >
-                      <span className="font-medium">{r.title}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {r.status}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
             )}
           </section>
 

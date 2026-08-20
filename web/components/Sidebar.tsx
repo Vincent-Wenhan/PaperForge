@@ -6,10 +6,12 @@ import { useIsMobile } from "@/lib/useMediaQuery";
 import type { ApiPaper } from "@/lib/api/types";
 import type { Run } from "@/lib/store";
 import { useToast } from "@/lib/toast";
-import { runStatusLabel } from "@/lib/presentation";
+import { productStatusLabel } from "@/lib/presentation";
+import { useRunList } from "@/lib/useRunList";
+import { RenameDialog } from "./dialogs/RenameDialog";
+import { ArchiveDialog, DeleteDialog } from "./dialogs/RunActionDialogs";
 
 interface SidebarProps {
-  runs: Run[];
   library: ApiPaper[];
   onNewRun: () => void;
   onSelectRun: (runId: string) => void;
@@ -44,7 +46,8 @@ function startOfDay(d: Date): number {
 
 function groupRun(run: Run): RunGroupKey {
   if (run.pinned) return "pinned";
-  const created = new Date(run.created_at).getTime();
+  const activity = run.last_message_at || run.created_at;
+  const created = new Date(activity).getTime();
   const todayStart = startOfDay(new Date());
   const dayMs = 86400000;
   if (created >= todayStart) return "today";
@@ -54,7 +57,6 @@ function groupRun(run: Run): RunGroupKey {
 }
 
 export function Sidebar({
-  runs,
   library,
   onNewRun,
   onSelectRun,
@@ -70,10 +72,17 @@ export function Sidebar({
 }: SidebarProps) {
   const isMobile = useIsMobile();
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const { items: runs, hasMore, loadMore, reload } = useRunList({
+    archived: showArchived,
+  });
   const [uploading, setUploading] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Run | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [archiveTarget, setArchiveTarget] = useState<Run | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Run | null>(null);
   const [paperMenuFor, setPaperMenuFor] = useState<string | null>(null);
   const [paperRenaming, setPaperRenaming] = useState<string | null>(null);
   const [paperRenameValue, setPaperRenameValue] = useState("");
@@ -84,6 +93,7 @@ export function Sidebar({
       const q = query.toLowerCase();
       if (!r.title.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q)) return false;
     }
+    if (statusFilter && r.product_status !== statusFilter) return false;
     return true;
   });
 
@@ -119,7 +129,7 @@ export function Sidebar({
         toast({ title: "Rename failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
       }
     }
-    setRenaming(null);
+    setRenameTarget(null);
     setMenuFor(null);
   };
 
@@ -130,17 +140,18 @@ export function Sidebar({
     } catch (err) {
       toast({ title: "Archive failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
     }
+    setArchiveTarget(null);
     setMenuFor(null);
   };
 
   const handleDelete = async (runId: string) => {
-    if (!confirm("Delete this run? This cannot be undone.")) return;
     try {
       await api.deleteRun(runId);
       onRunsChanged?.();
     } catch (err) {
       toast({ title: "Delete failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
     }
+    setDeleteTarget(null);
     setMenuFor(null);
   };
 
@@ -239,10 +250,33 @@ export function Sidebar({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search runs..."
-            aria-label="Search runs"
+            placeholder="Search sessions..."
+            aria-label="Search sessions"
             className="w-full px-2 py-1 text-xs border border-border rounded focus:outline-none focus:ring-1 focus:ring-primary"
           />
+        </div>
+        <div className="mt-2 flex items-center gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
+            className="flex-1 px-2 py-1 text-xs border border-border rounded bg-background focus:outline-none"
+          >
+            <option value="">All</option>
+            <option value="working">Working</option>
+            <option value="waiting_for_you">Needs input</option>
+            <option value="failed">Failed</option>
+            <option value="preview_ready">Preview ready</option>
+          </select>
+          <button
+            onClick={() => setShowArchived((v) => !v)}
+            aria-pressed={showArchived}
+            className={`px-2 py-1 text-xs border rounded ${
+              showArchived ? "bg-accent" : "border-border hover:bg-accent"
+            }`}
+          >
+            Archived
+          </button>
         </div>
       </div>
 
@@ -264,18 +298,19 @@ export function Sidebar({
                     onSelect={onSelectRun}
                     menuOpen={menuFor === run.id}
                     onToggleMenu={() => setMenuFor(menuFor === run.id ? null : run.id)}
-                    renaming={renaming === run.id}
-                    renameValue={renameValue}
                     onStartRename={() => {
+                      setRenameTarget(run);
                       setRenameValue(run.title);
-                      setRenaming(run.id);
                       setMenuFor(null);
                     }}
-                    onRenameChange={setRenameValue}
-                    onRenameCommit={() => handleRename(run.id)}
-                    onRenameCancel={() => setRenaming(null)}
-                    onArchive={() => handleArchive(run.id)}
-                    onDelete={() => handleDelete(run.id)}
+                    onArchive={() => {
+                      setArchiveTarget(run);
+                      setMenuFor(null);
+                    }}
+                    onDelete={() => {
+                      setDeleteTarget(run);
+                      setMenuFor(null);
+                    }}
                     onTogglePin={() => handleTogglePin(run)}
                   />
                 ))}
@@ -285,7 +320,17 @@ export function Sidebar({
         })}
         {filtered.length === 0 && (
           <div className="p-4 text-xs text-muted-foreground">
-            {query ? "No matching runs." : "No runs yet."}
+            {query || statusFilter ? "No matching sessions." : "No sessions yet."}
+          </div>
+        )}
+        {hasMore && (
+          <div className="px-2 pb-2">
+            <button
+              onClick={loadMore}
+              className="w-full px-3 py-1.5 text-xs border border-border rounded hover:bg-accent"
+            >
+              Load more
+            </button>
           </div>
         )}
       </div>
@@ -336,6 +381,30 @@ export function Sidebar({
           </span>
         </label>
       </div>
+
+      <RenameDialog
+        open={renameTarget !== null}
+        initialTitle={renameTarget?.title ?? ""}
+        onCancel={() => {
+          setRenameTarget(null);
+          setMenuFor(null);
+        }}
+        onConfirm={(title) => {
+          if (!renameTarget) return;
+          setRenameValue(title);
+          handleRename(renameTarget.id);
+        }}
+      />
+      <ArchiveDialog
+        open={archiveTarget !== null}
+        onCancel={() => setArchiveTarget(null)}
+        onConfirm={() => archiveTarget && handleArchive(archiveTarget.id)}
+      />
+      <DeleteDialog
+        open={deleteTarget !== null}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget && handleDelete(deleteTarget.id)}
+      />
     </>
   );
 
@@ -379,12 +448,7 @@ interface RunRowProps {
   onSelect: (id: string) => void;
   menuOpen: boolean;
   onToggleMenu: () => void;
-  renaming: boolean;
-  renameValue: string;
   onStartRename: () => void;
-  onRenameChange: (v: string) => void;
-  onRenameCommit: () => void;
-  onRenameCancel: () => void;
   onArchive: () => void;
   onDelete: () => void;
   onTogglePin: () => void;
@@ -396,35 +460,11 @@ export function RunRow({
   onSelect,
   menuOpen,
   onToggleMenu,
-  renaming,
-  renameValue,
   onStartRename,
-  onRenameChange,
-  onRenameCommit,
-  onRenameCancel,
   onArchive,
   onDelete,
   onTogglePin,
 }: RunRowProps) {
-  if (renaming) {
-    return (
-      <li className="px-2 py-1">
-        <input
-          autoFocus
-          type="text"
-          value={renameValue}
-          onChange={(e) => onRenameChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") onRenameCommit();
-            if (e.key === "Escape") onRenameCancel();
-          }}
-          onBlur={onRenameCommit}
-          className="w-full px-1 py-0.5 text-sm border border-primary rounded focus:outline-none"
-        />
-      </li>
-    );
-  }
-
   return (
     <li className="group relative">
       <button
@@ -439,11 +479,13 @@ export function RunRow({
           {run.title}
         </div>
         <div className="text-xs text-muted-foreground">
-          {runStatusLabel(run.status)}
+          {productStatusLabel(run.product_status)}
         </div>
       </button>
       <button
         onClick={onToggleMenu}
+        aria-label={`Menu for ${run.title}`}
+        aria-expanded={menuOpen}
         className="absolute right-1 top-1.5 opacity-0 group-hover:opacity-100 hover:bg-accent rounded px-1 text-xs"
       >
         ···

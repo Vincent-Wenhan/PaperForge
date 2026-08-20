@@ -9,14 +9,12 @@ import { CommandPalette } from "@/components/dialogs/CommandPalette";
 
 export default function Home() {
   const router = useRouter();
-  const [runs, setRuns] = useState<any[]>([]);
   const [library, setLibrary] = useState<any[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
     Promise.all([api.listRuns(), api.listLibrary()])
       .then(([runsResp, libResp]) => {
-        setRuns(runsResp);
         setLibrary(libResp.papers || []);
       })
       .catch(console.error);
@@ -36,7 +34,6 @@ export default function Home() {
 
   const handleNewRun = async () => {
     const run = await api.createRun("New Run");
-    setRuns((prev) => [run, ...prev]);
     router.push(`/runs/${run.id}`);
   };
 
@@ -50,7 +47,6 @@ export default function Home() {
         <GlobalHeader onToggleCommandPalette={() => setPaletteOpen(true)} />
         <div className="flex flex-1 overflow-hidden">
           <Sidebar
-            runs={runs}
             library={library}
             onNewRun={handleNewRun}
             onSelectRun={handleSelectRun}

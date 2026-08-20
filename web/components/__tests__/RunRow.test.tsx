@@ -18,9 +18,6 @@ function renderRow(overrides: Partial<Parameters<typeof RunRow>[0]> = {}) {
     onSelect: vi.fn(),
     onToggleMenu: vi.fn(),
     onStartRename: vi.fn(),
-    onRenameChange: vi.fn(),
-    onRenameCommit: vi.fn(),
-    onRenameCancel: vi.fn(),
     onArchive: vi.fn(),
     onDelete: vi.fn(),
     onTogglePin: vi.fn(),
@@ -28,8 +25,6 @@ function renderRow(overrides: Partial<Parameters<typeof RunRow>[0]> = {}) {
   const props = {
     run,
     menuOpen: false,
-    renaming: false,
-    renameValue: "",
     ...handlers,
     ...overrides,
   };
@@ -40,7 +35,14 @@ describe("RunRow context menu", () => {
   it("renders run title and status", () => {
     renderRow();
     expect(screen.getByText("My Run")).toBeInTheDocument();
-    expect(screen.getByText(/Working/)).toBeInTheDocument();
+    expect(screen.getByText(/Ready/)).toBeInTheDocument();
+  });
+
+  it("renders product status label when present", () => {
+    renderRow({
+      run: { ...run, status: "active", product_status: "waiting_for_you" },
+    });
+    expect(screen.getByText(/Needs your input/)).toBeInTheDocument();
   });
 
   it("clicking the row triggers onSelect", () => {
@@ -67,21 +69,9 @@ describe("RunRow context menu", () => {
     expect(screen.getByText("Unpin")).toBeInTheDocument();
   });
 
-  it("clicking Rename enters edit mode via onStartRename", () => {
+  it("clicking Rename opens the rename dialog via onStartRename", () => {
     const { onStartRename } = renderRow({ menuOpen: true });
     fireEvent.click(screen.getByText("Rename"));
     expect(onStartRename).toHaveBeenCalled();
-  });
-
-  it("rename input commits on Enter and cancels on Escape", () => {
-    const { onRenameCommit, onRenameCancel } = renderRow({
-      renaming: true,
-      renameValue: "Renamed",
-    });
-    const input = screen.getByDisplayValue("Renamed") as HTMLInputElement;
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(onRenameCommit).toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(onRenameCancel).toHaveBeenCalled();
   });
 });

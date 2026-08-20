@@ -17,7 +17,6 @@ import { SkeletonMessage, SidebarSkeleton } from "@/components/Skeleton";
 export default function RunWorkspacePage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const [runs, setRuns] = useState<any[]>([]);
   const [library, setLibrary] = useState<any[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -32,27 +31,13 @@ export default function RunWorkspacePage() {
   const isMobile = useIsMobile();
 
   useEffect(() => {
-    Promise.all([api.listRuns(), api.listLibrary()])
-      .then(([runsResp, libResp]) => {
-        setRuns(runsResp);
-        setLibrary(libResp.papers || []);
-      })
+    api.listLibrary()
+      .then((libResp) => setLibrary(libResp.papers || []))
       .catch(console.error);
   }, []);
 
   const loading = session.loading;
   const error = session.error?.userMessage || null;
-
-  useEffect(() => {
-    if (!currentRun) return;
-    setRuns((prev) => {
-      const index = prev.findIndex((run) => run.id === currentRun.id);
-      if (index < 0) return [currentRun, ...prev];
-      const next = [...prev];
-      next[index] = { ...next[index], ...currentRun };
-      return next;
-    });
-  }, [currentRun]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -87,7 +72,6 @@ export default function RunWorkspacePage() {
 
   const handleNewRun = async () => {
     const run = await api.createRun("New Run");
-    setRuns((prev) => [run, ...prev]);
     router.push(`/runs/${run.id}`);
   };
 
@@ -121,7 +105,6 @@ export default function RunWorkspacePage() {
 
   const sidebar = (
     <Sidebar
-      runs={runs}
       library={library}
       onNewRun={handleNewRun}
       onSelectRun={selectRun}

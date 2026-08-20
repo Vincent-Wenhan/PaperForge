@@ -30,7 +30,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
     if (!open) return;
     Promise.all([api.listRuns(), api.listLibrary()])
       .then(([runsResp, libResp]) => {
-        setRuns(runsResp || []);
+        setRuns(runsResp.items || []);
         setLibrary(libResp.papers || []);
       })
       .catch(() => {});

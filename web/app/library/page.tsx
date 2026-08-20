@@ -8,14 +8,12 @@ import { Sidebar } from "@/components/Sidebar";
 
 export default function LibraryPage() {
   const router = useRouter();
-  const [runs, setRuns] = useState<any[]>([]);
   const [papers, setPapers] = useState<ApiPaper[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(() => {
-    Promise.all([api.listRuns(), api.listLibrary()])
-      .then(([runsResp, libResp]) => {
-        setRuns(runsResp);
+    api.listLibrary()
+      .then((libResp) => {
         setPapers(libResp.papers || []);
       })
       .catch(console.error)
@@ -28,14 +26,12 @@ export default function LibraryPage() {
 
   const handleNewRun = async () => {
     const run = await api.createRun("New Run");
-    setRuns((prev) => [run, ...prev]);
     router.push(`/runs/${run.id}`);
   };
 
   return (
     <div className="flex h-screen w-screen overflow-hidden">
       <Sidebar
-        runs={runs}
         library={papers}
         onNewRun={handleNewRun}
         onSelectRun={(id) => router.push(`/runs/${id}`)}
