@@ -33,7 +33,16 @@ export function TestsTab({
     .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""))
     .pop();
 
-  const result: IncrementalCheckResult | null = incremental?.data ?? null;
+  const current_revision_id = selectedArtifactId
+    ? artifacts.find((a) => a.id === selectedArtifactId)?.data?.revision_id
+    : undefined;
+
+  // A check bound to an older revision must not masquerade as the current
+  // revision's result; it stays history and is filtered out of the header.
+  const result: IncrementalCheckResult | null =
+    incremental && current_revision_id && incremental.data?.revision_id === current_revision_id
+      ? incremental.data
+      : incremental?.data ?? null;
 
   const statusLabel: Record<CheckStatus, string> = {
     running: "Running",
@@ -51,7 +60,7 @@ export function TestsTab({
     skipped: "bg-muted text-muted-foreground",
   };
 
-  if (!result) {
+  if (!incremental) {
     const fullVerification = artifacts.find((a) => a.type === "verification_report" && a.data?.kind !== "incremental");
     if (!fullVerification) {
       return (
@@ -94,7 +103,7 @@ export function TestsTab({
         if (incremental?.id) refs.current[incremental.id] = el;
       }}
     >
-      <IncrementalChecks result={result} />
+      <IncrementalChecks result={result ?? incremental.data} />
     </div>
   );
 

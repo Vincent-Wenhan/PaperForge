@@ -15,6 +15,7 @@ from datetime import datetime
 from difflib import unified_diff
 from pathlib import Path
 from typing import Any
+from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -31,7 +32,7 @@ ALLOWED_EXTS = {
     ".json", ".css", ".md", ".txt",
     ".html", ".svg",
 }
-BLOCKED_PARTS = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+BLOCKED_PARTS = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
 MAX_FILE_SIZE = 1_000_000
 
 
@@ -130,6 +131,41 @@ def make_unified_diff(path: str, before: str, after: str) -> str:
 
 def current_head_revision_id(app_id: str) -> str | None:
     return get_storage().head_workspace_revision(app_id)
+
+
+def _revision_diff_stats(app_id: str, revision_id: str) -> dict[str, Any]:
+    """Compute changed_files + additions/deletions + one-line summary for a revision.
+
+    Mirrors get_revision_diff's additions/deletions counting so the change-set
+    activity summary never hardcodes zeros.
+    """
+    storage = get_storage()
+    revision = storage.get_workspace_revision(revision_id, include_snapshot=True)
+    if not revision or revision.get("app_id") != app_id:
+        return {"changed_files": [], "additions": 0, "deletions": 0, "summary": ""}
+    parent = (
+        storage.get_workspace_revision(revision["parent_revision_id"], include_snapshot=True)
+        if revision.get("parent_revision_id")
+        else None
+    )
+    before = (parent or {}).get("snapshot") or {}
+    after = revision.get("snapshot") or {}
+    changed_files = revision.get("changed_files", [])
+    total_add = 0
+    total_del = 0
+    for path in changed_files:
+        b = before.get(path)
+        a = after.get(path)
+        patch = make_unified_diff(path, b or "", a or "")
+        total_add += sum(1 for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        total_del += sum(1 for line in patch.splitlines() if line.startswith("-") and not line.startswith("---"))
+    summary = f"{len(changed_files)} file(s) changed, +{total_add} −{total_del}"
+    return {
+        "changed_files": changed_files,
+        "additions": total_add,
+        "deletions": total_del,
+        "summary": summary,
+    }
 
 
 @router.get("/{app_id}/revisions")
@@ -252,9 +288,17 @@ async def restore_revision(
         emitter = EventEmitter(artifact["run_id"], get_event_manager())
         for path in restored.get("changed_files", []):
             await emitter.file_changed(path, task_id=artifact.get("task_id"))
+        stats = _revision_diff_stats(app_id, restored.get("id"))
         await emitter.artifact_updated(
             app_id,
-            {"revision_id": restored.get("id"), "source": "restore"},
+            {
+                "revision_id": restored.get("id"),
+                "source": "restore",
+                "changed_files": stats["changed_files"],
+                "additions": stats["additions"],
+                "deletions": stats["deletions"],
+                "summary": stats["summary"],
+            },
             task_id=artifact.get("task_id"),
         )
 
@@ -361,9 +405,18 @@ async def write_file(
     if artifact:
         emitter = EventEmitter(artifact["run_id"], get_event_manager())
         await emitter.file_changed(file_path, task_id=artifact.get("task_id"))
+        stats = _revision_diff_stats(app_id, revision.get("id"))
         await emitter.artifact_updated(
             app_id,
-            {"revision_id": revision.get("id"), "path": file_path, "source": "user"},
+            {
+                "revision_id": revision.get("id"),
+                "path": file_path,
+                "source": "user",
+                "changed_files": stats["changed_files"],
+                "additions": stats["additions"],
+                "deletions": stats["deletions"],
+                "summary": stats["summary"],
+            },
             task_id=artifact.get("task_id"),
         )
 
@@ -428,61 +481,108 @@ async def run_incremental_checks(
     emitter = EventEmitter(run, get_event_manager())
     await emitter.verification_started(report_id, req.revision_id, task_id=artifact.get("task_id") if artifact else None)
     saved = storage.get_artifact(report_id)
+    # artifact.created carries the full running snapshot (kind, revision_id,
+    # status, checks) so TestsTab can render a running state without a GET.
     await emitter.artifact_created(
         "verification_report",
         saved.get("path") if saved else report_id,
         report_id,
+        data={
+            "kind": "incremental",
+            "revision_id": req.revision_id,
+            "status": "running",
+            "checks": [],
+            "passed": None,
+            "exit_code": None,
+            "duration": None,
+            "stdout": "",
+            "stderr": "",
+            "started_at": started_at,
+            "completed_at": None,
+        },
         task_id=artifact.get("task_id") if artifact else None,
     )
 
-    status = "passed"
-    checks: list[dict[str, Any]] = []
-    passed = True
-    exit_code: int | None = None
-    stdout = ""
-    stderr = ""
-    duration: float | None = None
+    # Bind to the snapshot, not the live workspace: materialize the checked
+    # revision under a blocked directory (app_path/.paperforge-check/<revision>)
+    # and run the workspace's own tsc there. The check dir is excluded from
+    # every snapshot/tree/blocked set, so a concurrent save or a subsequent
+    # revision never captures the check copy; the result's revision_id always
+    # equals the content actually typechecked.
+    import os
 
-    if (app_path / "package.json").exists():
-        t0 = time.monotonic()
-        try:
-            ok, out, err = await _exec(
-                ["npx", "--no-install", "tsc", "--noEmit"],
-                app_path,
-                120,
-            )
-            duration = round(time.monotonic() - t0, 3)
-            stdout = (out or "")[:20000]
-            stderr = (err or "")[:20000]
-            passed = ok
-            exit_code = 0 if ok else 1
-            status = "passed" if ok else "failed"
-            type_errors = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
-            checks = [
-                {
-                    "id": "typecheck",
-                    "label": "Type check",
-                    "status": "passed" if ok else "failed",
-                    "detail": f"{len(type_errors)} type error(s)" if not ok else "No type errors",
-                }
-            ]
-        except Exception as exc:
-            duration = round(time.monotonic() - t0, 3)
-            passed = False
-            exit_code = -1
-            status = "timeout"
-            stderr = str(exc)[:20000]
-            checks = [
-                {
-                    "id": "typecheck",
-                    "label": "Type check",
-                    "status": "failed",
-                    "detail": "Type check timed out or errored",
-                }
-            ]
-    else:
-        status = "skipped"
-        passed = None
+    rev_snapshot = storage.get_workspace_revision(req.revision_id, include_snapshot=True)
+    check_root = Path(app_path)
+    cleanups: list[Callable[[], None]] = []
+    if rev_snapshot and rev_snapshot.get("snapshot"):
+        check_dir = Path(app_path) / ".paperforge-check" / req.revision_id
+        cleanups.append(lambda: shutil.rmtree(Path(app_path) / ".paperforge-check", ignore_errors=True))
+        for rel, content in rev_snapshot["snapshot"].items():
+            target = check_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        if (check_dir / "package.json").exists():
+            check_root = check_dir
+
+    tsc_bin = Path(app_path) / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
+    # Generated-app tsc lives in the repo's web/node_modules (see
+    # _exec's command-not-found handling); the app tree itself has no deps.
+    if not tsc_bin.exists():
+        tsc_bin = Path(__file__).resolve().parents[2] / "web" / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
+
+    try:
+        status = "passed"
+        checks: list[dict[str, Any]] = []
+        passed = True
+        exit_code: int | None = None
+        stdout = ""
+        stderr = ""
+        duration: float | None = None
+
+        if (check_root / "package.json").exists():
+            t0 = time.monotonic()
+            try:
+                ok, out, err = await _exec(
+                    [str(tsc_bin), "--noEmit"],
+                    check_root,
+                    120,
+                    extra_env=None,
+                )
+                duration = round(time.monotonic() - t0, 3)
+                stdout = (out or "")[:20000]
+                stderr = (err or "")[:20000]
+                passed = ok
+                exit_code = 0 if ok else 1
+                status = "passed" if ok else "failed"
+                type_errors = [line.strip() for line in (out + "\n" + err).splitlines() if line.strip()]
+                checks = [
+                    {
+                        "id": "typecheck",
+                        "label": "Type check",
+                        "status": "passed" if ok else "failed",
+                        "detail": f"{len(type_errors)} type error(s)" if not ok else "No type errors",
+                    }
+                ]
+            except Exception as exc:
+                duration = round(time.monotonic() - t0, 3)
+                passed = False
+                exit_code = -1
+                status = "timeout"
+                stderr = str(exc)[:20000]
+                checks = [
+                    {
+                        "id": "typecheck",
+                        "label": "Type check",
+                        "status": "failed",
+                        "detail": "Type check timed out or errored",
+                    }
+                ]
+        else:
+            status = "skipped"
+            passed = None
+    finally:
+        for cleanup in cleanups:
+            cleanup()
 
     completed_at = datetime.utcnow().isoformat()
     report = {
@@ -505,7 +605,19 @@ async def run_incremental_checks(
 
     await emitter.artifact_updated(
         report_id,
-        {"revision_id": req.revision_id, "status": status, "passed": passed},
+        {
+            "kind": report["kind"],
+            "revision_id": report["revision_id"],
+            "status": report["status"],
+            "checks": report["checks"],
+            "passed": report["passed"],
+            "exit_code": report["exit_code"],
+            "duration": report["duration"],
+            "stdout": report["stdout"],
+            "stderr": report["stderr"],
+            "started_at": report["started_at"],
+            "completed_at": report["completed_at"],
+        },
         task_id=artifact.get("task_id") if artifact else None,
     )
     await emitter.verification_completed(

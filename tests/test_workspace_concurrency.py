@@ -260,3 +260,31 @@ def test_snapshot_insert_failure_cleans_orphan_snapshot(storage, monkeypatch):
         md.sqlite3.connect = real_connect
 
     assert len(list(storage.workspace_revisions_dir.glob("*.json"))) == 1
+
+
+def test_partial_mutation_rolls_back_to_pre_mutation_snapshot(storage, monkeypatch):
+    """A mutation that writes some files then raises must roll the workspace
+    back to the pre-mutation snapshot: no partial file, head/revision count
+    unchanged, and no orphan snapshot left behind."""
+    run_id, app_path, artifact_id = _seed_app(storage, "partial")
+    before = (app_path / "app" / "page.tsx").read_text(encoding="utf-8")
+    head_before = storage.head_workspace_revision(artifact_id)
+    rev_count_before = len(list(storage.workspace_revisions_dir.glob("*.json")))
+
+    def partial_write() -> None:
+        # Write one tracked file, then a new file, then blow up mid-mutation.
+        storage.write_text_atomic(app_path / "app" / "page.tsx", "export const v = 'partial';\n")
+        storage.write_text_atomic(app_path / "extra.ts", "export const x = 9;\n")
+        raise RuntimeError("fail after partial write")
+
+    import pytest as _pytest
+    with _pytest.raises(RuntimeError):
+        storage.mutate_workspace(
+            artifact_id, str(app_path), "user", partial_write, run_id=run_id,
+        )
+
+    # Rolled back to pre-mutation content; the new file is gone.
+    assert (app_path / "app" / "page.tsx").read_text(encoding="utf-8") == before
+    assert not (app_path / "extra.ts").exists()
+    assert storage.head_workspace_revision(artifact_id) == head_before
+    assert len(list(storage.workspace_revisions_dir.glob("*.json"))) == rev_count_before

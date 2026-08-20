@@ -365,14 +365,19 @@ describe("run event reducer", () => {
       task_id: "task_v",
       type: "artifact.created",
       ts: Date.now(),
-      payload: { artifact_id: "rep_1", type: "verification_report", path: "x/rep_1.json" },
+      payload: {
+        artifact_id: "rep_1",
+        type: "verification_report",
+        path: "x/rep_1.json",
+        data: { kind: "incremental", revision_id: "rev_1", status: "running", checks: [] },
+      },
     });
-    // The created artifact is seeded with kind/status via the artifact's own
-    // payload when the state hydrates; SSE carries the running status through
-    // the artifact.updated nested payload below.
+    // artifact.created carries the full running snapshot, so TestsTab renders
+    // "Running" before any artifact.updated arrives.
     const created = useAppStore.getState().artifacts.find((a) => a.id === "rep_1");
     expect(created).toBeTruthy();
     expect(created?.task_id).toBe("task_v");
+    expect(created?.data).toMatchObject({ kind: "incremental", status: "running" });
 
     applyRunEvent({
       version: 2,
@@ -382,10 +387,20 @@ describe("run event reducer", () => {
       task_id: "task_v",
       type: "artifact.updated",
       ts: Date.now(),
-      payload: { artifact_id: "rep_1", data: { revision_id: "rev_1", status: "passed", passed: true } },
+      payload: {
+        artifact_id: "rep_1",
+        data: {
+          kind: "incremental",
+          revision_id: "rev_1",
+          status: "passed",
+          passed: true,
+          checks: [{ id: "typecheck", label: "Type check", status: "passed", detail: "No type errors" }],
+          duration: 1.23,
+        },
+      },
     });
     const updated = useAppStore.getState().artifacts.find((a) => a.id === "rep_1");
-    expect(updated?.data).toMatchObject({ status: "passed", passed: true });
+    expect(updated?.data).toMatchObject({ status: "passed", passed: true, revision_id: "rev_1" });
     expect(updated?.task_id).toBe("task_v");
   });
 

@@ -90,7 +90,7 @@ async def plan_workspace(prd: dict, llm: LLMClient) -> WorkspacePlan:
 
 
 def _existing_files(workspace: Path) -> set[str]:
-    blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+    blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
     files: set[str] = set()
     if not workspace.exists():
         return files

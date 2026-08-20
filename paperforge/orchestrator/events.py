@@ -101,10 +101,17 @@ class EventEmitter:
             {"name": name, "result": result, "call_id": call_id},
         )
 
-    async def artifact_created(self, artifact_type: str, path: str, artifact_id: str, task_id: str | None = None) -> None:
+    async def artifact_created(
+        self,
+        artifact_type: str,
+        path: str,
+        artifact_id: str,
+        task_id: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
         await self.emit(
             "artifact.created",
-            {"type": artifact_type, "path": path, "artifact_id": artifact_id},
+            {"type": artifact_type, "path": path, "artifact_id": artifact_id, "data": data},
             task_id=task_id,
         )
 

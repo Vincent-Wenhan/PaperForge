@@ -263,7 +263,7 @@ class Storage:
         it no longer contains and writing back every tracked file. Used to roll
         a failed mutation back to a pre-mutation capture."""
         base = Path(app_path).resolve()
-        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
         current_keys = {
             "/".join(p.relative_to(base).parts)
             for p in base.rglob("*")
@@ -299,8 +299,8 @@ class Storage:
         base = Path(app_path).resolve()
         with self.workspace_mutation(app_id):
             before = self._snapshot_workspace(base)
-            result = mutation()
             try:
+                result = mutation()
                 revision = self.create_workspace_revision(
                     run_id=run_id,
                     app_id=app_id,
@@ -1208,7 +1208,7 @@ class Storage:
     # ===== Workspace revisions =====
 
     def _snapshot_workspace(self, app_path: Path) -> dict[str, str]:
-        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
         snapshot: dict[str, str] = {}
         if not app_path.exists():
             return snapshot
@@ -1421,7 +1421,7 @@ class Storage:
             return None
         snapshot = revision.get("snapshot") or {}
         base = Path(app_path).resolve()
-        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
 
         # Snapshot the current on-disk state first so a failure mid-restore can
         # roll back to the pre-restore workspace rather than leaving it half

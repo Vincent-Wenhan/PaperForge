@@ -20,7 +20,7 @@ ALLOWED_EXTS = {
     ".json", ".css", ".md", ".txt",
     ".html", ".svg",
 }
-BLOCKED_PARTS = {"node_modules", ".next", ".git", "dist", "build", ".cache"}
+BLOCKED_PARTS = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
 MAX_FILE_SIZE = 1_000_000
 
 

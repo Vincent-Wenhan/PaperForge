@@ -275,12 +275,14 @@ export function applyRunEvent(
       return "applied";
     case "artifact.created":
       if (data.artifact_id) {
+        const created = data.data;
         store.addArtifact({
           id: data.artifact_id,
           run_id: runId,
           type: data.type || "artifact",
           path: data.path,
           task_id: taskId,
+          ...(created && typeof created === "object" ? { data: created } : {}),
         });
       }
       return "applied";

@@ -689,7 +689,11 @@ async def handle_generate(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 app_path=output_dir,
             )
     revision = await asyncio.to_thread(_record)
-    await ctx.emit.artifact_created("nextjs_app", output_dir, artifact_id, task_id=ctx.task_id)
+    await ctx.emit.artifact_created(
+        "nextjs_app", output_dir, artifact_id,
+        data={"revision_id": revision["id"]},
+        task_id=ctx.task_id,
+    )
 
     return ToolResult(
         ok=True,
@@ -735,7 +739,9 @@ async def handle_verify(args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         data=report,
         task_id=ctx.task_id,
     )
-    await ctx.emit.artifact_created("verification_report", str(ctx.storage.reports_dir), artifact_id)
+    await ctx.emit.artifact_created(
+        "verification_report", str(ctx.storage.reports_dir), artifact_id, task_id=ctx.task_id,
+    )
 
     technical_ready = bool(report.get("technical_ready"))
     await ctx.emit.verification_completed(
@@ -813,6 +819,7 @@ async def handle_build_and_repair(args: dict[str, Any], ctx: ToolContext) -> Too
         "verification_report",
         str(ctx.storage.reports_dir),
         artifact_id,
+        task_id=ctx.task_id,
     )
     # Repair writes already record a revision per successful patch through the
     # mutator; no trailing snapshot is needed. Report the latest repair revision.

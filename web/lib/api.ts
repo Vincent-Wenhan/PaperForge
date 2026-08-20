@@ -428,6 +428,7 @@ export interface ArtifactCreatedPayload {
   type?: string;
   path?: string;
   task_id?: string;
+  data?: Record<string, unknown> | null;
 }
 
 export interface ArtifactUpdatedPayload {

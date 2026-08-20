@@ -591,6 +591,7 @@ async def run_command_stream(
     *,
     timeout_s: float,
     on_line: Any = None,
+    extra_env: dict[str, str] | None = None,
 ) -> CommandResult:
     """Run a command, streaming stdout/stderr to ``on_line``.
 
@@ -598,12 +599,15 @@ async def run_command_stream(
     totally silent hung process still times out. Unifies the old ``_exec``
     (non-streaming) and ``_exec_streaming`` paths.
     """
+    import os
+
     try:
         proc = await asyncio.create_subprocess_exec(
             *command,
             cwd=str(cwd),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, **(extra_env or {})},
         )
     except FileNotFoundError:
         return CommandResult(returncode=-1, stderr=f"Command not found: {command[0]}")
@@ -645,8 +649,9 @@ async def _exec(
     cmd: list[str],
     cwd: Path,
     timeout: int,
+    extra_env: dict[str, str] | None = None,
 ) -> tuple[bool, str, str]:
-    result = await run_command_stream(cmd, cwd, timeout_s=timeout)
+    result = await run_command_stream(cmd, cwd, timeout_s=timeout, extra_env=extra_env)
     ok = result.returncode == 0 and not result.timed_out
     err = result.stderr
     if result.timed_out:
@@ -710,7 +715,7 @@ def collect_files(root: Path) -> list[tuple[str, str]]:
     if not root.exists():
         return files
 
-    skip_dirs = {"node_modules", ".next", ".git", "dist", "build"}
+    skip_dirs = {"node_modules", ".next", ".git", "dist", "build", ".paperforge-check"}
     skip_exts = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot"}
 
     for path in root.rglob("*"):
