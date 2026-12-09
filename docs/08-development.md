@@ -277,7 +277,7 @@ Before submitting a PR, ensure:
 
 ```bash
 # Backend
-python -m uvicorn api.main:app --reload --host 0.0.0.0 --port 8000
+python -m uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
 
 # Frontend
 cd web && npm run dev
@@ -296,7 +296,7 @@ mypy paperforge/
 sqlite3 data/paperforge.db ".schema"
 
 # Docker
-docker pull node:20-alpine
+docker pull node:22-alpine
 docker ps
 docker logs <container_id>
 ```

@@ -24,262 +24,125 @@ export function useEditorTabs(
   appArtifactId: string | undefined,
   runId: string | undefined,
   sandbox: Sandbox | null,
-  headRevisionId: string | null,
 ) {
   const [tabs, setTabs] = useState<EditorTab[]>([]);
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
-  const [revealLine, setRevealLine] = useState<number | null>(null);
+  const [reveal, setReveal] = useState<{ path: string; line: number } | null>(null);
   const { toast } = useToast();
 
-  // Track each open tab's base revision; survives tab content updates so a
-  // save can always carry the precondition it was loaded against.
-  const baseRevisionByPath = useRef<Map<string, string | null>>(new Map());
-  const previousAppId = useRef<string | undefined>(appArtifactId);
-
-  // Discard editor state when the workspace identity changes so stale tab
-  // content can never be saved into a different workspace revision.
+  const saves = useRef(new Set<string>());
+  const openIntent = useRef(0);
+  const mounted = useRef(false);
   useEffect(() => {
-    if (previousAppId.current && previousAppId.current !== appArtifactId) {
-      setTabs([]);
-      setActiveTabPath(null);
-      setConflict(null);
-      baseRevisionByPath.current.clear();
-    }
-    previousAppId.current = appArtifactId;
-  }, [appArtifactId]);
-
-  const closeTab = useCallback(
-    (path: string) => {
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.path === path);
-        const filtered = prev.filter((t) => t.path !== path);
-        if (activeTabPath === path) {
-          const newIdx = Math.min(idx, filtered.length - 1);
-          setActiveTabPath(filtered[newIdx]?.path ?? null);
-        }
-        return filtered;
-      });
-      baseRevisionByPath.current.delete(path);
-      setConflict((c) => (c?.path === path ? null : c));
-    },
-    [activeTabPath],
-  );
-
-  const updateTabContent = useCallback((path: string, content: string) => {
-    setTabs((prev) =>
-      prev.map((t) => (t.path === path ? { ...t, content, dirty: true, saveState: "saved" } : t)),
-    );
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
 
-  const openFile = useCallback(
-    async (path: string) => {
-      if (!sandbox && !appArtifactId) return;
-      const existing = tabs.find((t) => t.path === path);
-      if (existing) {
-        setActiveTabPath(path);
-        return;
-      }
-      try {
-        let content: string;
-        let baseRevisionId: string | null = null;
-        if (appArtifactId) {
-          const resp = await api.readAppFile(appArtifactId, path, runId);
-          content = resp.content;
-          baseRevisionId = resp.current_revision_id ?? null;
-        } else {
-          const resp = await api.readFile(sandbox!.id, path);
-          content = resp.content;
-        }
-        const newTab: EditorTab = {
-          path,
-          content,
-          dirty: false,
-          saveState: "saved",
-          workspaceId: appArtifactId ?? undefined,
-          baseRevisionId,
-        };
-        baseRevisionByPath.current.set(path, baseRevisionId);
-        setTabs((prev) => [...prev, newTab]);
-        setActiveTabPath(path);
-        setConflict((c) => (c?.path === path ? null : c));
-      } catch (err) {
-        toast({ title: "Open file failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-      }
-    },
-    [sandbox, appArtifactId, runId, tabs, toast],
-  );
+  const closeTab = useCallback((path: string) => {
+    if (saves.current.has(path)) return;
+    setTabs((prev) => prev.filter((t) => t.path !== path));
+    setActiveTabPath((active) => active === path ? tabs.find((t) => t.path !== path)?.path ?? null : active);
+    setConflict((c) => c?.path === path ? null : c);
+  }, [tabs]);
 
-  // Explicitly reload a file's server content — used by the conflict dialog's
-  // "reload" action and by tab re-selection after a restore.
-  const reloadFile = useCallback(
-    async (path: string) => {
-      if (!appArtifactId) return;
-      try {
-        const resp = await api.readAppFile(appArtifactId, path, runId);
-        const baseRevisionId = resp.current_revision_id ?? null;
-        baseRevisionByPath.current.set(path, baseRevisionId);
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.path === path
-              ? { ...t, content: resp.content, dirty: false, saveState: "saved", baseRevisionId }
-              : t,
-          ),
-        );
-        setConflict((c) => (c?.path === path ? null : c));
-      } catch (err) {
-        toast({ title: "Reload failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-      }
-    },
-    [appArtifactId, runId, toast],
-  );
+  const updateTabContent = useCallback((path: string, content: string) => {
+    setTabs((prev) => prev.map((t) => t.path === path && t.content !== content
+      ? { ...t, content, dirty: true } : t));
+  }, []);
 
-  const saveFile = useCallback(
-    async (path: string): Promise<SaveResult> => {
-      if (!sandbox && !appArtifactId) return { ok: false, reason: "error" };
-      const tab = tabs.find((t) => t.path === path);
-      if (!tab) return { ok: false, reason: "error" };
-      if (tab.workspaceId && tab.workspaceId !== appArtifactId) {
-        toast({
-          title: "Workspace changed",
-          description: "This tab belongs to an older workspace revision. Re-open the file to edit the current one.",
-          variant: "error",
-        });
-        return { ok: false, reason: "error" };
-      }
-      const baseRevisionId = baseRevisionByPath.current.get(path) ?? null;
-      setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
-      try {
-        let nextRev: string | null = null;
-        if (appArtifactId) {
-          const resp = await api.writeAppFile(appArtifactId, path, tab.content, runId, baseRevisionId, false);
-          nextRev = resp.revision_id ?? null;
-          baseRevisionByPath.current.set(path, nextRev);
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.path === path ? { ...t, dirty: false, saveState: "saved", baseRevisionId: nextRev } : t,
-            ),
-          );
-        } else {
-          await api.writeFile(sandbox!.id, path, tab.content);
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, dirty: false, saveState: "saved" } : t)));
-        }
-        return nextRev ? { ok: true, revisionId: nextRev } : { ok: true, revisionId: nextRev ?? "" };
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 409 && err.code === "workspace_revision_conflict") {
-          const detail = (err.payload as { detail?: { current_revision_id?: string | null } } | undefined)?.detail;
-          const currentRev = detail?.current_revision_id ?? null;
-          // Preserve the local buffer + dirty flag; surface an explicit
-          // conflict so the dialog (never auto-force) drives resolution.
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
-          setConflict({ path, currentRevisionId: currentRev, baseRevisionId });
-          return { ok: false, reason: "conflict" };
-        } else {
-          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
-          toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-          return { ok: false, reason: "error" };
-        }
-      }
-    },
-    [sandbox, appArtifactId, runId, tabs, toast],
-  );
+  const readTab = useCallback(async (path: string): Promise<EditorTab> => {
+    if (appArtifactId) {
+      const file = await api.readAppFile(appArtifactId, path, runId);
+      return { path, content: file.content, baseRevisionId: file.current_revision_id ?? null, dirty: false, saveState: "saved" };
+    }
+    if (!sandbox) throw new Error("Workspace unavailable");
+    const file = await api.readFile(sandbox.id, path);
+    return { path, content: file.content, dirty: false, saveState: "saved" };
+  }, [appArtifactId, runId, sandbox]);
 
-  // "使用我的版本" — only reachable via the conflict dialog's explicit button.
-  const saveFileForced = useCallback(
-    async (path: string): Promise<SaveResult> => {
-      if (!appArtifactId) return { ok: false, reason: "error" };
-      const tab = tabs.find((t) => t.path === path);
-      if (!tab) return { ok: false, reason: "error" };
-      setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "saving" } : t)));
-      try {
-        const resp = await api.writeAppFile(appArtifactId, path, tab.content, runId, null, true);
-        const nextRev = resp.revision_id ?? null;
-        baseRevisionByPath.current.set(path, nextRev);
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.path === path ? { ...t, dirty: false, saveState: "saved", baseRevisionId: nextRev } : t,
-          ),
-        );
-        setConflict((c) => (c?.path === path ? null : c));
-        return { ok: true, revisionId: nextRev ?? "" };
-      } catch (err) {
-        setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, saveState: "error" } : t)));
-        toast({ title: "Save failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
-        return { ok: false, reason: "error" };
-      }
-    },
-    [appArtifactId, runId, tabs, toast],
-  );
+  const openFile = useCallback(async (path: string) => {
+    const intent = ++openIntent.current;
+    if (tabs.some((t) => t.path === path)) {
+      setActiveTabPath(path);
+      return;
+    }
+    try {
+      const next = await readTab(path);
+      if (!mounted.current) return;
+      setTabs((prev) => prev.some((t) => t.path === path) ? prev : [...prev, next]);
+      if (openIntent.current === intent) setActiveTabPath(path);
+    } catch (error) {
+      if (mounted.current) toast({ title: "Open file failed", description: String(error), variant: "error" });
+    }
+  }, [tabs, readTab, toast]);
 
-  // Refresh every open tab's live content from the server after a restore.
-  // Tabs whose files no longer exist are dropped (deleted files not shown).
+  const reloadFile = useCallback(async (path: string) => {
+    const original = tabs.find((t) => t.path === path);
+    try {
+      const next = await readTab(path);
+      setTabs((prev) => prev.map((t) => t === original ? { ...next, reloadVersion: (t.reloadVersion ?? 0) + 1 } : t));
+      setConflict((c) => c?.path === path ? null : c);
+    } catch (error) {
+      if (mounted.current) toast({ title: "Reload failed", description: String(error), variant: "error" });
+    }
+  }, [tabs, readTab, toast]);
+
+  const saveFile = useCallback(async (path: string, force = false): Promise<SaveResult> => {
+    const tab = tabs.find((t) => t.path === path);
+    if (!tab || saves.current.has(path) || (!appArtifactId && !sandbox)) return { ok: false, reason: "error" };
+    saves.current.add(path);
+    const base = tab.baseRevisionId ?? null;
+    setTabs((prev) => prev.map((t) => t.path === path ? { ...t, saveState: "saving" } : t));
+    try {
+      let revisionId = "";
+      if (appArtifactId) {
+        const response = await api.writeAppFile(appArtifactId, path, tab.content, runId, force ? null : base, force);
+        revisionId = response.revision_id ?? "";
+      } else {
+        await api.writeFile(sandbox!.id, path, tab.content);
+      }
+      if (!mounted.current) return { ok: false, reason: "error" };
+      setTabs((prev) => prev.map((t) => t.path === path
+        ? { ...t, dirty: t.content !== tab.content, saveState: "saved", baseRevisionId: revisionId || null } : t));
+      setConflict((c) => c?.path === path ? null : c);
+      return { ok: true, revisionId };
+    } catch (err) {
+      if (!mounted.current) return { ok: false, reason: "error" };
+      setTabs((prev) => prev.map((t) => t.path === path ? { ...t, saveState: "error" } : t));
+      if (err instanceof ApiError && err.status === 409 && err.code === "workspace_revision_conflict") {
+        const payload = err.payload as { detail?: { current_revision_id?: string } } | undefined;
+        setConflict({ path, currentRevisionId: payload?.detail?.current_revision_id ?? null, baseRevisionId: base });
+        return { ok: false, reason: "conflict" };
+      }
+      toast({ title: "Save failed", description: String(err), variant: "error" });
+      return { ok: false, reason: "error" };
+    } finally {
+      saves.current.delete(path);
+    }
+  }, [tabs, appArtifactId, runId, sandbox, toast]);
+
   const reloadAllTabs = useCallback(async () => {
-    if (!appArtifactId) return;
-    const results = await Promise.all(
-      tabs.map(async (t) => {
-        try {
-          const resp = await api.readAppFile(appArtifactId, t.path, runId);
-          return { path: t.path, content: resp.content, baseRevisionId: resp.current_revision_id ?? null } as const;
-        } catch {
-          return { path: t.path, content: null, baseRevisionId: null } as const;
-        }
-      }),
-    );
-    const kept = new Map(
-      results.filter((x) => x.content !== null).map((x) => [x.path, x.content as string]),
-    );
-    setTabs((prev) =>
-      prev
-        .filter((t) => kept.has(t.path))
-        .map((t) => {
-          const r = results.find((x) => x.path === t.path);
-          baseRevisionByPath.current.set(t.path, r?.baseRevisionId ?? null);
-          return {
-            ...t,
-            content: kept.get(t.path)!,
-            dirty: false,
-            saveState: "saved" as const,
-            baseRevisionId: r?.baseRevisionId ?? null,
-          };
-        }),
-    );
-    // If the active tab was dropped (its file no longer exists), repoint to the
-    // first surviving tab so the editor doesn't dangle on a deleted file.
-    setActiveTabPath((cur) => {
-      if (cur && kept.has(cur)) return cur;
-      return kept.keys().next().value ?? null;
-    });
-  }, [appArtifactId, runId, tabs]);
+    const updates = new Map<EditorTab, EditorTab | null>();
+    await Promise.all(tabs.map(async (tab) => {
+      try {
+        updates.set(tab, { ...await readTab(tab.path), reloadVersion: (tab.reloadVersion ?? 0) + 1 });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) updates.set(tab, null);
+        else if (mounted.current) toast({ title: "Could not refresh " + tab.path, description: String(error), variant: "error" });
+      }
+    }));
+    setTabs((prev) => prev.flatMap((t) => updates.has(t) ? updates.get(t) ?? [] : t));
+  }, [tabs, readTab, toast]);
 
-  // Expose the base revision for a path (used to carry code.line navigation).
-  const getBaseRevision = useCallback(
-    (path: string) => baseRevisionByPath.current.get(path) ?? null,
-    [],
-  );
-
-  const openFileAtLine = useCallback(
-    async (path: string, line?: number) => {
-      await openFile(path);
-      if (line != null) setRevealLine(line);
-    },
-    [openFile],
-  );
+  const openFileAtLine = useCallback(async (path: string, line?: number) => {
+    setReveal(line == null ? null : { path, line });
+    await openFile(path);
+  }, [openFile]);
 
   return {
-    tabs,
-    activeTabPath,
-    setActiveTabPath,
-    conflict,
-    setConflict,
-    revealLine,
-    openFile,
-    openFileAtLine,
-    reloadFile,
-    closeTab,
-    updateTabContent,
-    saveFile,
-    saveFileForced,
-    reloadAllTabs,
-    getBaseRevision,
+    tabs, activeTabPath: tabs.some((t) => t.path === activeTabPath) ? activeTabPath : tabs[0]?.path ?? null,
+    conflict, setConflict, reveal, openFile, openFileAtLine, reloadFile,
+    closeTab, updateTabContent, saveFile, reloadAllTabs,
   };
 }

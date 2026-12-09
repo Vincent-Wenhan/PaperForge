@@ -1,12 +1,1 @@
-/** @type {import('next').NextConfig} */
-const nextConfig = {
-  reactStrictMode: true,
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
-  typescript: {
-    ignoreBuildErrors: false,
-  },
-};
-
-export default nextConfig;
+export default { reactStrictMode: true, poweredByHeader: false, agentRules: false, experimental: { agentUpgrade: false, cpus: 1 } };

@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
 import { useIsMobile } from "@/lib/useMediaQuery";
 import { useRunSession } from "@/lib/useRunSession";
+import { useLibrary } from "@/lib/useLibrary";
 import { Sidebar } from "@/components/Sidebar";
 import { GlobalHeader } from "@/components/shell/GlobalHeader";
 import { AppShell } from "@/components/shell/AppShell";
@@ -17,7 +18,7 @@ import { SkeletonMessage, SidebarSkeleton } from "@/components/Skeleton";
 export default function RunWorkspacePage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const [library, setLibrary] = useState<any[]>([]);
+  const { papers: library, reload: reloadLibrary } = useLibrary();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const session = useRunSession(params.id);
@@ -29,12 +30,6 @@ export default function RunWorkspacePage() {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
   const isMobile = useIsMobile();
-
-  useEffect(() => {
-    api.listLibrary()
-      .then((libResp) => setLibrary(libResp.papers || []))
-      .catch(console.error);
-  }, []);
 
   const loading = session.loading;
   const error = session.error?.userMessage || null;
@@ -106,6 +101,7 @@ export default function RunWorkspacePage() {
   const sidebar = (
     <Sidebar
       library={library}
+      onLibraryChanged={reloadLibrary}
       onNewRun={handleNewRun}
       onSelectRun={selectRun}
       currentRunId={currentRunId}

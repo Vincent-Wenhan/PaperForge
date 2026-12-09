@@ -6,13 +6,14 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from paperforge.config import get_config
 from paperforge.orchestrator.events import get_event_manager
 from paperforge.sandbox.docker_runner import DockerSandboxManager, docker_available
 from paperforge.sandbox.monitor import start_monitor, stop_monitor
-from paperforge.storage.db import get_storage, init_db
+from paperforge.storage.db import SnapshotUnavailable, get_storage, init_db
 
 
 @asynccontextmanager
@@ -85,6 +86,17 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(SnapshotUnavailable)
+    async def unavailable_revision(request, exc):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.middleware("http")
+    async def require_trusted_browser_origin(request, call_next):
+        origin = request.headers.get("origin")
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in cfg.CORS_ORIGINS:
+            return JSONResponse(status_code=403, content={"detail": "Untrusted browser origin"})
+        return await call_next(request)
 
     # Register routers
     from api.routes import (

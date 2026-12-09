@@ -9,6 +9,7 @@ import { useToast } from "@/lib/toast";
 import { productStatusLabel } from "@/lib/presentation";
 import { useRunList } from "@/lib/useRunList";
 import { RenameDialog } from "./dialogs/RenameDialog";
+import { parseServerDate } from "@/lib/timestamps";
 import { ArchiveDialog, DeleteDialog } from "./dialogs/RunActionDialogs";
 
 interface SidebarProps {
@@ -47,7 +48,7 @@ function startOfDay(d: Date): number {
 function groupRun(run: Run): RunGroupKey {
   if (run.pinned) return "pinned";
   const activity = run.last_message_at || run.created_at;
-  const created = new Date(activity).getTime();
+  const created = parseServerDate(activity).getTime();
   const todayStart = startOfDay(new Date());
   const dayMs = 86400000;
   if (created >= todayStart) return "today";
@@ -74,13 +75,12 @@ export function Sidebar({
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [showArchived, setShowArchived] = useState(false);
-  const { items: runs, hasMore, loadMore, reload } = useRunList({
-    archived: showArchived,
+  const { items: runs, hasMore, loadMore, reload, loading, error } = useRunList({
+    q: query.trim(), status: statusFilter, archived: showArchived,
   });
   const [uploading, setUploading] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<Run | null>(null);
-  const [renameValue, setRenameValue] = useState("");
   const [archiveTarget, setArchiveTarget] = useState<Run | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Run | null>(null);
   const [paperMenuFor, setPaperMenuFor] = useState<string | null>(null);
@@ -88,17 +88,8 @@ export function Sidebar({
   const [paperRenameValue, setPaperRenameValue] = useState("");
   const { toast } = useToast();
 
-  const filtered = runs.filter((r) => {
-    if (query) {
-      const q = query.toLowerCase();
-      if (!r.title.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q)) return false;
-    }
-    if (statusFilter && r.product_status !== statusFilter) return false;
-    return true;
-  });
-
   const groups = new Map<RunGroupKey, Run[]>();
-  for (const r of filtered) {
+  for (const r of runs) {
     const k = groupRun(r);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k)!.push(r);
@@ -119,11 +110,11 @@ export function Sidebar({
     }
   };
 
-  const handleRename = async (runId: string) => {
-    const title = renameValue.trim();
+  const handleRename = async (runId: string, title: string) => {
     if (title) {
       try {
         await api.updateRun(runId, { title });
+        await reload();
         onRunsChanged?.();
       } catch (err) {
         toast({ title: "Rename failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
@@ -133,12 +124,14 @@ export function Sidebar({
     setMenuFor(null);
   };
 
-  const handleArchive = async (runId: string) => {
+  const handleArchive = async (runId: string, restore = false) => {
     try {
-      await api.archiveRun(runId);
+      if (restore) await api.restoreRun(runId);
+      else await api.archiveRun(runId);
+      await reload();
       onRunsChanged?.();
     } catch (err) {
-      toast({ title: "Archive failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
+      toast({ title: restore ? "Restore failed" : "Archive failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
     }
     setArchiveTarget(null);
     setMenuFor(null);
@@ -147,6 +140,7 @@ export function Sidebar({
   const handleDelete = async (runId: string) => {
     try {
       await api.deleteRun(runId);
+      await reload();
       onRunsChanged?.();
     } catch (err) {
       toast({ title: "Delete failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
@@ -158,6 +152,7 @@ export function Sidebar({
   const handleTogglePin = async (run: Run) => {
     try {
       await api.updateRun(run.id, { pinned: !run.pinned });
+      await reload();
       onRunsChanged?.();
     } catch (err) {
       toast({ title: "Pin update failed", description: err instanceof Error ? err.message : String(err), variant: "error" });
@@ -280,7 +275,9 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto" aria-busy={loading}>
+        {error && <p role="alert" className="p-3 text-xs">Sessions unavailable. <button className="underline" onClick={reload}>Retry</button></p>}
+        {!error && !loading && runs.length === 0 && <p className="p-3 text-xs text-muted-foreground">{query || statusFilter ? "No matching sessions" : "No sessions yet"}</p>}
         {GROUP_ORDER.map((key) => {
           const list = groups.get(key);
           if (!list || list.length === 0) return null;
@@ -300,11 +297,11 @@ export function Sidebar({
                     onToggleMenu={() => setMenuFor(menuFor === run.id ? null : run.id)}
                     onStartRename={() => {
                       setRenameTarget(run);
-                      setRenameValue(run.title);
                       setMenuFor(null);
                     }}
                     onArchive={() => {
-                      setArchiveTarget(run);
+                      if (run.archived_at) void handleArchive(run.id, true);
+                      else setArchiveTarget(run);
                       setMenuFor(null);
                     }}
                     onDelete={() => {
@@ -318,15 +315,10 @@ export function Sidebar({
             </section>
           );
         })}
-        {filtered.length === 0 && (
-          <div className="p-4 text-xs text-muted-foreground">
-            {query || statusFilter ? "No matching sessions." : "No sessions yet."}
-          </div>
-        )}
         {hasMore && (
           <div className="px-2 pb-2">
             <button
-              onClick={loadMore}
+              onClick={loadMore} disabled={loading}
               className="w-full px-3 py-1.5 text-xs border border-border rounded hover:bg-accent"
             >
               Load more
@@ -339,13 +331,13 @@ export function Sidebar({
         <h3 className="text-xs font-semibold text-muted-foreground mb-1 px-2 uppercase">
           Library
         </h3>
-        <ul className="space-y-0.5 mb-2">
+        <ul className="max-h-[28dvh] space-y-0.5 mb-2 overflow-y-auto">
           {library.map((p: ApiPaper) => (
             <PaperRow
               key={p.paper_id}
               paper={p}
               onOpen={() => handleOpenPaper(p.paper_id)}
-              onAttach={() => handleAttachPaper(p)}
+              onAttach={onAttachPaper ? () => handleAttachPaper(p) : undefined}
               menuOpen={paperMenuFor === p.paper_id}
               onToggleMenu={() =>
                 setPaperMenuFor(paperMenuFor === p.paper_id ? null : p.paper_id)
@@ -374,9 +366,9 @@ export function Sidebar({
             accept=".pdf"
             onChange={handleUpload}
             disabled={uploading}
-            className="hidden"
+            className="peer sr-only"
           />
-          <span className="block w-full text-center px-3 py-2 text-sm border border-dashed border-border rounded cursor-pointer hover:bg-accent">
+          <span className="block peer-focus-visible:ring-2 w-full text-center px-3 py-2 text-sm border border-dashed border-border rounded cursor-pointer hover:bg-accent">
             {uploading ? "Uploading..." : "+ Add Paper"}
           </span>
         </label>
@@ -391,8 +383,7 @@ export function Sidebar({
         }}
         onConfirm={(title) => {
           if (!renameTarget) return;
-          setRenameValue(title);
-          handleRename(renameTarget.id);
+          void handleRename(renameTarget.id, title.trim());
         }}
       />
       <ArchiveDialog
@@ -413,7 +404,7 @@ export function Sidebar({
       <>
         <aside
           id="app-sidebar"
-          className={`mobile-sidebar w-64 border-r border-border bg-muted/30 flex flex-col ${open ? "open" : ""}`}
+          className={`mobile-sidebar w-64 border-r border-border bg-background flex flex-col ${open ? "open" : ""}`}
           aria-label="Navigation"
           aria-hidden={!open}
           inert={!open ? true : undefined}
@@ -486,7 +477,7 @@ export function RunRow({
         onClick={onToggleMenu}
         aria-label={`Menu for ${run.title}`}
         aria-expanded={menuOpen}
-        className="absolute right-1 top-1.5 opacity-0 group-hover:opacity-100 hover:bg-accent rounded px-1 text-xs"
+        className="absolute right-1 top-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-accent rounded px-1 text-xs"
       >
         ···
       </button>
@@ -508,7 +499,7 @@ export function RunRow({
             onClick={onArchive}
             className="block w-full text-left px-3 py-1.5 hover:bg-accent"
           >
-            Archive
+            {run.archived_at ? "Restore" : "Archive"}
           </button>
           <button
             onClick={onDelete}
@@ -525,7 +516,7 @@ export function RunRow({
 interface PaperRowProps {
   paper: ApiPaper;
   onOpen: () => void;
-  onAttach: () => void;
+  onAttach?: () => void;
   menuOpen: boolean;
   onToggleMenu: () => void;
   renaming: boolean;
@@ -586,18 +577,19 @@ function PaperRow({
       </button>
       <button
         onClick={onToggleMenu}
-        className="absolute right-1 top-1.5 opacity-0 group-hover:opacity-100 hover:bg-accent rounded px-1 text-xs"
+        aria-label={`Menu for ${paper.title}`}
+        className="absolute right-1 top-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-accent rounded px-1 text-xs"
       >
         ···
       </button>
       {menuOpen && (
         <div className="absolute right-1 top-7 z-10 bg-background border border-border rounded shadow-md py-1 text-xs w-40">
-          <button
+          {onAttach && <button
             onClick={onAttach}
             className="block w-full text-left px-3 py-1.5 hover:bg-accent"
           >
             Add to current chat
-          </button>
+          </button>}
           <button
             onClick={onOpen}
             className="block w-full text-left px-3 py-1.5 hover:bg-accent"

@@ -39,7 +39,7 @@ function buildSessions() {
     phase: "generated",
     pinned: false,
     archived_at: null,
-    last_message_at: iso(-HOUR),
+    last_message_at: iso(0),
     created_at: iso(-2 * DAY),
     updated_at: iso(-2 * DAY),
     product_status: "waiting_for_you",
@@ -108,7 +108,7 @@ function encodeCursor(s: any): string {
 }
 
 async function seedSessions(page: Page) {
-  await page.route("**/api/runs", async (route) => {
+  await page.route((url) => url.pathname === "/api/runs", async (route) => {
     const req = route.request();
     if (req.method() === "POST") {
       await route.fulfill({ json: ALL.find((s) => s.id === "run_0") });
@@ -181,7 +181,6 @@ test("rename via dialog updates the title", async ({ page }) => {
   await seedSessions(page);
   await openSessions(page);
 
-  await page.getByText("Alpha Session").click();
   const row = page.locator("li", { hasText: "Alpha Session" });
   await row.hover();
   await row.getByRole("button", { name: /Menu for Alpha Session/ }).click();
@@ -189,7 +188,9 @@ test("rename via dialog updates the title", async ({ page }) => {
 
   await expect(page.getByRole("dialog", { name: "Rename session" })).toBeVisible();
   await page.getByLabel("Session name").fill("Renamed Session");
+  const patch = page.waitForRequest((request) => request.method() === "PATCH" && request.url().endsWith("/api/runs/run_74"));
   await page.getByRole("button", { name: "Save" }).click();
+  expect((await patch).postDataJSON()).toEqual({ title: "Renamed Session" });
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 

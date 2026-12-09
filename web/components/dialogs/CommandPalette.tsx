@@ -80,6 +80,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       hint: "Paper",
       group: "papers",
       action: () => {
+        router.push(`/library/${p.paper_id}`);
         onClose();
       },
     }));

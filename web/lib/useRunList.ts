@@ -24,7 +24,7 @@ interface RunListState {
  * appends the next page. Stale responses are dropped via a request sequence
  * token so a slow earlier request can't clobber a newer one.
  */
-export function useRunList(params: RunListStateParams = {}) {
+export function useRunList(params: RunListParams = {}) {
   const { q, status, paperId, archived } = params;
   const [state, setState] = useState<RunListState>({
     items: [],
@@ -97,11 +97,4 @@ export function useRunList(params: RunListStateParams = {}) {
   }, [load]);
 
   return { ...state, error, reload: load, loadMore, rollback };
-}
-
-interface RunListStateParams {
-  q?: string;
-  status?: string;
-  paperId?: string;
-  archived?: boolean;
 }

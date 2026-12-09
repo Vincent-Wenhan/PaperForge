@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { useTheme } from "@/lib/useTheme";
-import { useToast } from "@/lib/toast";
 import { runStatusLabel } from "@/lib/presentation";
 import type { Run } from "@/lib/store";
 import { DebugDrawer } from "./DebugDrawer";
@@ -40,10 +39,9 @@ export function GlobalHeader({
   onToggleSidebar,
   sidebarExpanded,
   currentRun,
-  connectionStatus = "connected",
+  connectionStatus,
 }: GlobalHeaderProps) {
   const { theme, toggleTheme } = useTheme();
-  const { toast } = useToast();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -63,15 +61,12 @@ export function GlobalHeader({
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === "L") {
         e.preventDefault();
-        toast({
-          title: "Coming soon",
-          description: "Run list focus shortcut",
-        });
+        document.querySelector<HTMLInputElement>('input[aria-label="Search sessions"]')?.focus();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [onToggleSidebar, toast]);
+  }, [onToggleSidebar]);
 
   return (
     <header className="relative flex items-center justify-between h-10 px-3 border-b border-border bg-background">
@@ -102,10 +97,10 @@ export function GlobalHeader({
         )}
       </div>
       <div className="flex items-center gap-1">
-        <span className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[11px] ${connectionStatus === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+        {connectionStatus && <span className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 text-[11px] ${connectionStatus === "error" ? "text-destructive" : "text-muted-foreground"}`}>
           <span className={`h-1.5 w-1.5 rounded-full ${connectionDotClass(connectionStatus)}`} />
           {CONNECTION_LABEL[connectionStatus]}
-        </span>
+        </span>}
         <DebugDrawer />
         <button
           onClick={toggleTheme}

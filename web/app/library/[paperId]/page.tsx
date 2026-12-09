@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { api, triggerBrowserDownload } from "@/lib/api";
 import type { ApiPaper } from "@/lib/api/types";
-import { Sidebar } from "@/components/Sidebar";
+import { LibraryShell } from "@/components/shell/LibraryShell";
+import { useToast } from "@/lib/toast";
 import { CapabilityCardView } from "@/components/CapabilityCardView";
 
 interface PaperDetail {
@@ -24,40 +25,20 @@ function formatDate(s?: string | null): string {
 export default function PaperDetailPage() {
   const params = useParams<{ paperId: string }>();
   const router = useRouter();
-  const [papers, setPapers] = useState<ApiPaper[]>([]);
+  const { toast } = useToast();
+  const [version, setVersion] = useState(0);
+  const reloadPaper = () => setVersion((v) => v + 1);
   const [data, setData] = useState<PaperDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
 
-  const loadAll = useCallback(() => {
-    api.listLibrary()
-      .then((libResp) => setPapers(libResp.papers || []))
-      .catch(console.error);
-  }, []);
-
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  const reloadPaper = useCallback(() => {
-    if (!params.paperId) return;
-    api
-      .getPaper(params.paperId)
-      .then((detail: PaperDetail) => {
-        setData(detail);
-        setError(null);
-      })
-      .catch((err) => setError(err.message || "Failed to load paper"));
-  }, [params.paperId]);
-
-  useEffect(() => {
-    reloadPaper();
-  }, [reloadPaper]);
-
-  const handleNewRun = async () => {
-    const run = await api.createRun("New Run");
-    router.push(`/runs/${run.id}`);
-  };
+    let active = true;
+    api.getPaper(params.paperId).then((detail) => {
+      if (active) { setData(detail); setError(null); }
+    }).catch((err) => { if (active) setError(String(err)); });
+    return () => { active = false; };
+  }, [params.paperId, version]);
 
   const handleDownload = async () => {
     if (!params.paperId) return;
@@ -66,61 +47,23 @@ export default function PaperDetailPage() {
       const blob = await api.downloadPaperPdf(params.paperId);
       triggerBrowserDownload(blob, `${params.paperId}.pdf`);
     } catch (err: any) {
-      setError(err.message || "Failed to download PDF");
+      toast({ title: "Download failed", description: String(err), variant: "error" });
     } finally {
       setDownloading(false);
     }
   };
 
-  if (error) {
-    return (
-      <div className="flex h-screen w-screen overflow-hidden">
-        <Sidebar
-          library={papers}
-          onNewRun={handleNewRun}
-          onSelectRun={(id) => router.push(`/runs/${id}`)}
-          onRunsChanged={loadAll}
-          onLibraryChanged={loadAll}
-          onOpenPaper={(paperId) => router.push(`/library/${paperId}`)}
-        />
-        <div className="flex-1 flex items-center justify-center text-destructive">
-          {error}
-        </div>
-      </div>
-    );
-  }
-
-  if (!data) {
-    return (
-      <div className="flex h-screen w-screen overflow-hidden">
-        <Sidebar
-          library={papers}
-          onNewRun={handleNewRun}
-          onSelectRun={(id) => router.push(`/runs/${id}`)}
-          onRunsChanged={loadAll}
-          onLibraryChanged={loadAll}
-          onOpenPaper={(paperId) => router.push(`/library/${paperId}`)}
-        />
-        <div className="flex-1 flex items-center justify-center text-muted-foreground">
-          Loading paper...
-        </div>
-      </div>
-    );
+  if (error || data?.paper.paper_id !== params.paperId || !data) {
+    return <LibraryShell>{() => <div className="p-6" role={error ? "alert" : "status"}>
+      {error ? <>{error} <button className="underline" onClick={reloadPaper}>Retry</button></> : "Loading paper…"}
+    </div>}</LibraryShell>;
   }
 
   const { paper, capability_card } = data;
   const card = capability_card || {};
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      <Sidebar
-        library={papers}
-        onNewRun={handleNewRun}
-        onSelectRun={(id) => router.push(`/runs/${id}`)}
-        onRunsChanged={loadAll}
-        onLibraryChanged={loadAll}
-        onOpenPaper={(paperId) => router.push(`/library/${paperId}`)}
-      />
+    <LibraryShell onLibraryChanged={reloadPaper}>{() => (
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-3xl mx-auto p-6 space-y-6">
           <button
@@ -178,6 +121,6 @@ export default function PaperDetailPage() {
           </section>
         </div>
       </div>
-    </div>
+    )}</LibraryShell>
   );
 }

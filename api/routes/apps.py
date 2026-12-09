@@ -7,36 +7,29 @@ They allow file management even when no sandbox is currently running.
 
 from __future__ import annotations
 
-import io
-import shutil
+import asyncio
+import os
+from tempfile import TemporaryDirectory
 import time
-import zipfile
-from datetime import datetime
+from datetime import UTC, datetime
 from difflib import unified_diff
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from api import workspace_files as files
+from api.workspace_files import FileCreate, FilePatch
+from paperforge.storage.workspace_files import MAX_FILE_SIZE as MAX_FILE_SIZE, workspace_path
 from paperforge.storage.db import get_storage
 from paperforge.orchestrator.events import EventEmitter, get_event_manager
 from paperforge.agents.verifier import _exec
 
 router = APIRouter()
 
-ALLOWED_EXTS = {
-    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-    ".json", ".css", ".md", ".txt",
-    ".html", ".svg",
-}
-BLOCKED_PARTS = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
-MAX_FILE_SIZE = 1_000_000
-
-
-class FileWrite(BaseModel):
+class WorkspaceFileWrite(BaseModel):
     content: str
     base_revision_id: str | None = Field(...)
     force: bool = False
@@ -44,16 +37,6 @@ class FileWrite(BaseModel):
 
 class CheckRequest(BaseModel):
     revision_id: str
-
-
-class FileCreate(BaseModel):
-    type: str  # "file" or "directory"
-    path: str
-    content: str = ""
-
-
-class FilePatch(BaseModel):
-    new_path: str
 
 
 def _get_app_path(app_id: str, run_id: str | None = None) -> Path:
@@ -80,39 +63,6 @@ def _get_app_path(app_id: str, run_id: str | None = None) -> Path:
     if not p.exists() or not p.is_dir():
         raise HTTPException(status_code=404, detail="App directory not found on disk")
     return p
-
-
-def _resolve_safe(app_path: Path, file_path: str) -> Path:
-    if not file_path:
-        raise HTTPException(status_code=400, detail="Empty file path")
-
-    base = app_path.resolve()
-    full_path = (base / file_path).resolve()
-
-    try:
-        full_path.relative_to(base)
-    except (ValueError, RuntimeError):
-        raise HTTPException(status_code=403, detail="Path outside app") from None
-
-    if any(part in BLOCKED_PARTS for part in full_path.parts):
-        raise HTTPException(status_code=403, detail="Blocked path segment")
-
-    return full_path
-
-
-def _resolve_safe_file(app_path: Path, file_path: str) -> Path:
-    full_path = _resolve_safe(app_path, file_path)
-    if full_path.suffix.lower() not in ALLOWED_EXTS:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Unsupported file type: {full_path.suffix or '(none)'}",
-        )
-    return full_path
-
-
-def _ensure_content_size(content: str) -> None:
-    if len(content.encode("utf-8")) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="File too large")
 
 
 def make_unified_diff(path: str, before: str, after: str) -> str:
@@ -267,8 +217,6 @@ async def restore_revision(
     if run_id is not None and revision.get("run_id") != run_id:
         raise HTTPException(status_code=403, detail="Workspace revision does not belong to this run")
 
-    import asyncio
-
     def mutate() -> dict:
         def apply_restore() -> None:
             storage.restore_workspace_revision(revision_id, app_path)
@@ -312,55 +260,30 @@ async def restore_revision(
 
 
 @router.get("/{app_id}/tree")
-async def get_tree(app_id: str, run_id: str | None = None) -> dict:
-    app_path = _get_app_path(app_id, run_id)
-    tree: list[dict] = []
-
-    for path in sorted(app_path.rglob("*")):
-        if not path.exists():
-            continue
-        rel_parts = path.relative_to(app_path).parts
-        if any(part in BLOCKED_PARTS for part in rel_parts):
-            continue
-        if path.is_file() and path.suffix.lower() not in ALLOWED_EXTS:
-            continue
-        rel_path = "/".join(rel_parts)
-        tree.append({
-            "path": rel_path,
-            "type": "directory" if path.is_dir() else "file",
-            "size": path.stat().st_size if path.is_file() else 0,
-        })
-
-    return {"tree": tree}
+def get_tree(app_id: str, run_id: str | None = None) -> dict:
+    return files.file_tree(_get_app_path(app_id, run_id))
 
 
 @router.get("/{app_id}/files/{file_path:path}")
-async def read_file(app_id: str, file_path: str, run_id: str | None = None) -> dict:
-    app_path = _get_app_path(app_id, run_id)
-    full_path = _resolve_safe_file(app_path, file_path)
-
-    if not full_path.exists() or not full_path.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    if full_path.stat().st_size > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="File too large")
-
-    return {
-        "path": file_path,
-        "content": full_path.read_text(encoding="utf-8"),
-        "current_revision_id": current_head_revision_id(app_id),
-    }
+def read_file(app_id: str, file_path: str, run_id: str | None = None) -> dict:
+    root = _get_app_path(app_id, run_id)
+    with get_storage().workspace_mutation(app_id):
+        return {
+            "path": file_path,
+            "content": files.read_text(root, file_path),
+            "current_revision_id": current_head_revision_id(app_id),
+        }
 
 
 @router.put("/{app_id}/files/{file_path:path}")
 async def write_file(
     app_id: str,
     file_path: str,
-    req: FileWrite,
+    req: WorkspaceFileWrite,
     run_id: str | None = None,
 ) -> dict:
     app_path = _get_app_path(app_id, run_id)
-    full_path = _resolve_safe_file(app_path, file_path)
-    _ensure_content_size(req.content)
+    files.check_size(len(req.content.encode("utf-8")))
 
     storage = get_storage()
 
@@ -368,8 +291,6 @@ async def write_file(
     # + write + snapshot + revision insert, so two saves on the same base
     # revision resolve to exactly one success and one 409. The sync lock is
     # acquired and released inside the worker thread (never across an await).
-    import asyncio
-
     def mutate() -> dict:
         def apply_write() -> None:
             # Precondition checked inside the per-app lock so read-current +
@@ -386,6 +307,9 @@ async def write_file(
                         "message": "File was updated by the agent",
                     },
                 )
+            full_path = files.resolve_entry(app_path, file_path, editable=True)
+            if full_path.exists():
+                files.read_text(app_path, file_path)
             try:
                 storage.write_text_atomic(full_path, req.content)
             except OSError as exc:
@@ -436,8 +360,6 @@ async def run_incremental_checks(
     artifact scoped to a revision so the Tests tab can show incremental
     results without a full verify_app pass.
     """
-    import time
-
     app_path = _get_app_path(app_id, run_id)
     storage = get_storage()
     artifact = storage.get_artifact(app_id)
@@ -446,7 +368,7 @@ async def run_incremental_checks(
     if not req.revision_id:
         raise HTTPException(status_code=400, detail="revision_id is required")
 
-    revision = storage.get_workspace_revision(req.revision_id)
+    revision = storage.get_workspace_revision(req.revision_id, include_snapshot=True)
     if not revision or revision.get("app_id") != app_id:
         raise HTTPException(status_code=404, detail="Workspace revision not found")
     if run_id is not None and revision.get("run_id") != run_id:
@@ -458,25 +380,14 @@ async def run_incremental_checks(
     if req.revision_id != head_id:
         raise HTTPException(status_code=409, detail={"code": "stale_check_revision", "current_revision_id": head_id})
 
-    started_at = datetime.utcnow().isoformat()
-    report_id = storage.save_artifact(
-        run,
-        "verification_report",
-        {
-            "revision_id": req.revision_id,
-            "status": "running",
-            "checks": [],
-            "passed": None,
-            "exit_code": None,
-            "duration": None,
-            "stdout": "",
-            "stderr": "",
-            "started_at": started_at,
-            "completed_at": None,
-            "kind": "incremental",
-        },
-        task_id=artifact.get("task_id") if artifact else None,
-    )
+    started_at = datetime.now(UTC).isoformat()
+    running_report = {
+        "kind": "incremental", "revision_id": req.revision_id, "status": "running",
+        "checks": [], "passed": None, "exit_code": None, "duration": None,
+        "stdout": "", "stderr": "", "started_at": started_at, "completed_at": None,
+    }
+    task_id = artifact.get("task_id") if artifact else None
+    report_id = storage.save_artifact(run, "verification_report", running_report, task_id=task_id)
 
     emitter = EventEmitter(run, get_event_manager())
     await emitter.verification_started(report_id, req.revision_id, task_id=artifact.get("task_id") if artifact else None)
@@ -487,50 +398,18 @@ async def run_incremental_checks(
         "verification_report",
         saved.get("path") if saved else report_id,
         report_id,
-        data={
-            "kind": "incremental",
-            "revision_id": req.revision_id,
-            "status": "running",
-            "checks": [],
-            "passed": None,
-            "exit_code": None,
-            "duration": None,
-            "stdout": "",
-            "stderr": "",
-            "started_at": started_at,
-            "completed_at": None,
-        },
-        task_id=artifact.get("task_id") if artifact else None,
+        data=running_report,
+        task_id=task_id,
     )
 
-    # Bind to the snapshot, not the live workspace: materialize the checked
-    # revision under a blocked directory (app_path/.paperforge-check/<revision>)
-    # and run the workspace's own tsc there. The check dir is excluded from
-    # every snapshot/tree/blocked set, so a concurrent save or a subsequent
-    # revision never captures the check copy; the result's revision_id always
-    # equals the content actually typechecked.
-    import os
-
-    rev_snapshot = storage.get_workspace_revision(req.revision_id, include_snapshot=True)
-    check_root = Path(app_path)
-    cleanups: list[Callable[[], None]] = []
-    if rev_snapshot and rev_snapshot.get("snapshot"):
-        check_dir = Path(app_path) / ".paperforge-check" / req.revision_id
-        cleanups.append(lambda: shutil.rmtree(Path(app_path) / ".paperforge-check", ignore_errors=True))
-        for rel, content in rev_snapshot["snapshot"].items():
-            target = check_dir / rel
+    web_root = Path(os.environ.get("PAPERFORGE_WEB_DIR") or Path(__file__).resolve().parents[2] / "web")
+    compiler = web_root / "node_modules" / "typescript" / "bin" / "tsc"
+    with TemporaryDirectory(prefix=".paperforge-check-", dir=app_path) as directory:
+        check_root = Path(directory)
+        for rel, content in revision["snapshot"].items():
+            target = workspace_path(check_root, rel)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-        if (check_dir / "package.json").exists():
-            check_root = check_dir
-
-    tsc_bin = Path(app_path) / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
-    # Generated-app tsc lives in the repo's web/node_modules (see
-    # _exec's command-not-found handling); the app tree itself has no deps.
-    if not tsc_bin.exists():
-        tsc_bin = Path(__file__).resolve().parents[2] / "web" / "node_modules" / ".bin" / ("tsc.cmd" if os.name == "nt" else "tsc")
-
-    try:
         status = "passed"
         checks: list[dict[str, Any]] = []
         passed = True
@@ -543,7 +422,7 @@ async def run_incremental_checks(
             t0 = time.monotonic()
             try:
                 ok, out, err = await _exec(
-                    [str(tsc_bin), "--noEmit"],
+                    ["node", str(compiler.resolve()), "--noEmit"],
                     check_root,
                     120,
                     extra_env=None,
@@ -580,11 +459,8 @@ async def run_incremental_checks(
         else:
             status = "skipped"
             passed = None
-    finally:
-        for cleanup in cleanups:
-            cleanup()
 
-    completed_at = datetime.utcnow().isoformat()
+    completed_at = datetime.now(UTC).isoformat()
     report = {
         "revision_id": req.revision_id,
         "status": status,
@@ -598,28 +474,8 @@ async def run_incremental_checks(
         "completed_at": completed_at,
         "kind": "incremental",
     }
-    try:
-        storage.update_artifact(report_id, data=report)
-    except Exception:
-        raise
-
-    await emitter.artifact_updated(
-        report_id,
-        {
-            "kind": report["kind"],
-            "revision_id": report["revision_id"],
-            "status": report["status"],
-            "checks": report["checks"],
-            "passed": report["passed"],
-            "exit_code": report["exit_code"],
-            "duration": report["duration"],
-            "stdout": report["stdout"],
-            "stderr": report["stderr"],
-            "started_at": report["started_at"],
-            "completed_at": report["completed_at"],
-        },
-        task_id=artifact.get("task_id") if artifact else None,
-    )
+    storage.update_artifact(report_id, data=report)
+    await emitter.artifact_updated(report_id, report, task_id=task_id)
     await emitter.verification_completed(
         report_id,
         passed=bool(passed),
@@ -630,136 +486,34 @@ async def run_incremental_checks(
     return {"status": status, "report_id": report_id, "checks": report}
 
 
-@router.post("/{app_id}/entries")
-async def create_entry(
-    app_id: str,
-    req: FileCreate,
-    run_id: str | None = None,
-) -> dict:
-    app_path = _get_app_path(app_id, run_id)
-    if req.type not in {"file", "directory"}:
-        raise HTTPException(status_code=400, detail="Entry type must be file or directory")
-    full_path = _resolve_safe(app_path, req.path)
-
+def _mutate_entry(app_id, run_id, callback) -> str:
+    root = _get_app_path(app_id, run_id)
     storage = get_storage()
-    import asyncio
+    def record():
+        return storage.create_workspace_revision(storage.get_artifact(app_id)["run_id"], app_id, "user", root)
+    with storage.workspace_mutation(app_id):
+        return callback(root, record)["id"]
 
-    def mutate() -> dict:
-        def apply_create() -> None:
-            if full_path.exists():
-                raise HTTPException(status_code=409, detail="Entry already exists")
-            if req.type == "directory":
-                full_path.mkdir(parents=True, exist_ok=False)
-            else:
-                if full_path.suffix.lower() not in ALLOWED_EXTS:
-                    raise HTTPException(status_code=403, detail=f"Unsupported file type: {full_path.suffix or '(none)'}")
-                _ensure_content_size(req.content)
-                full_path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    storage.write_text_atomic(full_path, req.content)
-                except OSError as exc:
-                    raise HTTPException(status_code=500, detail=f"Failed to write file: {exc}") from exc
 
-        return storage.mutate_workspace(
-            app_id,
-            app_path,
-            "user",
-            apply_create,
-            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
-        )
-
-    revision = await asyncio.to_thread(mutate)
-    return {"path": req.path, "created": True, "revision_id": revision.get("id")}
+@router.post("/{app_id}/entries")
+def create_entry(app_id: str, req: FileCreate, run_id: str | None = None) -> dict:
+    revision = _mutate_entry(app_id, run_id, lambda root, record: files.create_entry(root, req, record))
+    return {"path": req.path, "created": True, "revision_id": revision}
 
 
 @router.patch("/{app_id}/entries/{file_path:path}")
-async def rename_entry(
-    app_id: str,
-    file_path: str,
-    req: FilePatch,
-    run_id: str | None = None,
-) -> dict:
-    app_path = _get_app_path(app_id, run_id)
-    src = _resolve_safe(app_path, file_path)
-    if not src.exists():
-        raise HTTPException(status_code=404, detail="Source not found")
-
-    new_path = _resolve_safe(app_path, req.new_path)
-    if src.is_file() and new_path.suffix.lower() not in ALLOWED_EXTS:
-        raise HTTPException(status_code=403, detail=f"Unsupported file type: {new_path.suffix or '(none)'}")
-
-    storage = get_storage()
-    import asyncio
-
-    def mutate() -> dict:
-        def apply_rename() -> None:
-            if new_path.exists():
-                raise HTTPException(status_code=409, detail="Target already exists")
-            new_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(new_path))
-
-        return storage.mutate_workspace(
-            app_id,
-            app_path,
-            "user",
-            apply_rename,
-            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
-        )
-
-    revision = await asyncio.to_thread(mutate)
-    return {"path": str(new_path), "renamed": True, "revision_id": revision.get("id")}
+def rename_entry(app_id: str, file_path: str, req: FilePatch, run_id: str | None = None) -> dict:
+    revision = _mutate_entry(app_id, run_id, lambda root, record: files.rename_entry(root, file_path, req.new_path, record))
+    return {"path": req.new_path, "renamed": True, "revision_id": revision}
 
 
 @router.delete("/{app_id}/entries/{file_path:path}")
-async def delete_entry(app_id: str, file_path: str, run_id: str | None = None) -> dict:
-    app_path = _get_app_path(app_id, run_id)
-    full_path = _resolve_safe(app_path, file_path)
-    if not full_path.exists():
-        raise HTTPException(status_code=404, detail="Not found")
-
-    storage = get_storage()
-    import asyncio
-
-    def mutate() -> dict:
-        was_dir = full_path.is_dir()
-        def apply_delete() -> None:
-            if was_dir:
-                shutil.rmtree(str(full_path))
-            else:
-                full_path.unlink(missing_ok=True)
-
-        return storage.mutate_workspace(
-            app_id,
-            app_path,
-            "user",
-            apply_delete,
-            run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
-        )
-
-    revision = await asyncio.to_thread(mutate)
-    return {"path": file_path, "deleted": True, "revision_id": revision.get("id")}
+def delete_entry(app_id: str, file_path: str, run_id: str | None = None) -> dict:
+    revision = _mutate_entry(app_id, run_id, lambda root, record: files.delete_entry(root, file_path, record))
+    return {"path": file_path, "deleted": True, "revision_id": revision}
 
 
 @router.get("/{app_id}/download")
-async def download_zip(app_id: str, run_id: str | None = None) -> StreamingResponse:
-    app_path = _get_app_path(app_id, run_id)
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in app_path.rglob("*"):
-            if not path.exists() or not path.is_file():
-                continue
-            rel_parts = path.relative_to(app_path).parts
-            if any(part in BLOCKED_PARTS for part in rel_parts):
-                continue
-            if path.suffix.lower() not in ALLOWED_EXTS:
-                continue
-            arcname = "/".join(rel_parts)
-            zf.write(path, arcname)
-
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename={app_id}.zip"},
-    )
+def download_zip(app_id: str, run_id: str | None = None) -> StreamingResponse:
+    with get_storage().workspace_mutation(app_id):
+        return files.download_zip(_get_app_path(app_id, run_id), app_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -34,17 +35,19 @@ class Settings(BaseSettings):
     VERIFIER_MODEL: str = ""
 
     # Server
-    API_HOST: str = "0.0.0.0"
+    API_HOST: str = "127.0.0.1"
     API_PORT: int = 8000
-    CORS_ORIGINS: str = "http://localhost:3000"
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # Sandbox
     MAX_SANDBOXES: int = 3
-    SANDBOX_IMAGE: str = "node:20-alpine"
+    SANDBOX_IMAGE: str = "node:22-alpine"
     SANDBOX_MEM_LIMIT: str = "1g"
     SANDBOX_CPU_QUOTA: int = 50000
     SANDBOX_PIDS_LIMIT: int = 128
-    SANDBOX_RUN_AS_USER: str = "node"
+    SANDBOX_RUN_AS_USER: str = Field(default_factory=lambda: (
+        f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") and os.getuid() else "node"
+    ))
     # Preview origin for produced apps; must differ from the main app origin
     # so user apps never share an origin with the host.
     PREVIEW_ORIGIN: str = "http://localhost"
@@ -82,6 +85,7 @@ class Config(BaseModel):
     """Resolved configuration used inside paperforge modules."""
 
     LLM_PROVIDER: str
+    ANTHROPIC_API_KEY: str = ""
     LLM_API_KEY: str
     LLM_BASE_URL: str
     LLM_MODEL: str
@@ -117,6 +121,7 @@ def load_config() -> Config:
     db_path = Path(s.DB_PATH).resolve()
     return Config(
         LLM_PROVIDER=s.LLM_PROVIDER,
+        ANTHROPIC_API_KEY=s.ANTHROPIC_API_KEY,
         LLM_API_KEY=s.LLM_API_KEY,
         LLM_BASE_URL=s.LLM_BASE_URL,
         LLM_MODEL=s.LLM_MODEL,

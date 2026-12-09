@@ -63,7 +63,7 @@ const MarkdownComponents: Components = {
   p: ({ children, ...props }) => {
     // Detect workspace-relative file paths (optionally with :line) inside
     // plain paragraphs and render them as clickable Code targets.
-    return <Paragraph children={children} {...props} />;
+    return <Paragraph {...props}>{children}</Paragraph>;
   },
 };
 

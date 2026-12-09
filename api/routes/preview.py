@@ -71,10 +71,6 @@ async def preview_status(run_id: str) -> dict:
     }
 
 
-@router.api_route(
-    "/{sandbox_id}/{path:path}",
-    methods=FORWARDED_METHODS,
-)
 async def proxy_preview(sandbox_id: str, path: str, request: Request) -> Response:
     """Proxy a request to the sandbox's Next.js dev server.
 
@@ -91,7 +87,7 @@ async def proxy_preview(sandbox_id: str, path: str, request: Request) -> Respons
     headers = {
         k: v
         for k, v in request.headers.items()
-        if k.lower() not in ("host", "connection", "content-length")
+        if k.lower() not in ("host", "connection", "content-length", "cookie", "authorization", "proxy-authorization")
     }
 
     try:
@@ -101,6 +97,7 @@ async def proxy_preview(sandbox_id: str, path: str, request: Request) -> Respons
             headers=headers,
             content=(await request.body()) or None,
         )
+        upstream_request.headers.pop("cookie", None)
         upstream = await client.send(upstream_request, stream=True)
     except httpx.ConnectError:
         raise HTTPException(status_code=502, detail="Sandbox dev server not reachable") from None
@@ -110,14 +107,24 @@ async def proxy_preview(sandbox_id: str, path: str, request: Request) -> Respons
     resp_headers = {
         k: v
         for k, v in upstream.headers.items()
-        if k.lower() not in ("content-length", "transfer-encoding", "connection")
+        if k.lower() not in ("content-length", "transfer-encoding", "connection", "set-cookie", "service-worker-allowed", "content-security-policy")
     }
 
+    resp_headers["content-security-policy"] = "sandbox allow-scripts allow-forms allow-downloads"
+    resp_headers["x-content-type-options"] = "nosniff"
     return StreamingResponse(
         upstream.aiter_raw(),
         status_code=upstream.status_code,
         headers=resp_headers,
         background=BackgroundTask(upstream.aclose),
+    )
+
+
+# Register each HTTP operation separately so OpenAPI clients get stable unique IDs.
+for method in FORWARDED_METHODS:
+    router.add_api_route(
+        "/{sandbox_id}/{path:path}", proxy_preview, methods=[method],
+        operation_id=f"proxy_preview_{method.lower()}",
     )
 
 
@@ -133,6 +140,7 @@ async def proxy_preview_websocket(websocket: WebSocket, sandbox_id: str, path: s
     query = f"?{websocket.query_params}" if websocket.query_params else ""
     target = f"ws://127.0.0.1:{port}/{path}{query}"
     await websocket.accept()
+    tasks: set[asyncio.Task] = set()
 
     try:
         async with websockets.connect(target, proxy=None) as upstream:
@@ -157,18 +165,14 @@ async def proxy_preview_websocket(websocket: WebSocket, sandbox_id: str, path: s
                 asyncio.create_task(client_to_upstream()),
                 asyncio.create_task(upstream_to_client()),
             }
-            _done, pending = await asyncio.wait(
-                tasks,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for task in pending:
-                task.cancel()
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except (WebSocketDisconnect, websockets.WebSocketException, OSError):
         pass
     finally:
-        for task in tasks if "tasks" in locals() else ():
+        for task in tasks:
             if not task.done():
                 task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if websocket.client_state.value != "DISCONNECTED":
             with contextlib.suppress(RuntimeError, WebSocketDisconnect):
                 await websocket.close()

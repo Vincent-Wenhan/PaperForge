@@ -1,10 +1,18 @@
+const windowsDev = process.platform === "win32" && process.env.NODE_ENV === "development";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // Windows: spawn EPERM in jest-worker during getStaticPaths.
-  // Use worker_threads instead of child_process.fork to avoid spawn.
+  distDir: process.env.PAPERFORGE_E2E ? ".next-e2e" : ".next",
+  typescript: { tsconfigPath: process.env.PAPERFORGE_E2E ? "tsconfig.e2e.json" : "tsconfig.json" },
+  poweredByHeader: false,
+  agentRules: false,
   experimental: {
-    workerThreads: true,
+    agentUpgrade: false,
+    proxyClientMaxBodySize: "26mb",
+    // Use the installed TypeScript compiler API in the Windows development server.
+    useTypeScriptCli: !windowsDev,
+    workerThreads: windowsDev,
   },
   // Keep SSE streams uncompressed so the proxy doesn't buffer them.
   compress: false,
@@ -12,7 +20,7 @@ const nextConfig = {
     return [
       {
         source: '/api/:path*',
-        destination: `${process.env.NEXT_API_PROXY_TARGET || 'http://localhost:8000'}/api/:path*`,
+        destination: `${process.env.NEXT_API_PROXY_TARGET || 'http://127.0.0.1:8000'}/api/:path*`,
       },
     ];
   },

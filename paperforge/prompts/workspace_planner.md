@@ -42,7 +42,7 @@ Return a single JSON object matching this exact shape:
       "depends_on": ["components/ItemCard.tsx", "lib/mock-api.ts"]
     }
   ],
-  "dependencies": {"next": "^14.0.0", "react": "^18.0.0"},
+  "dependencies": {"next": "^16.5.1", "react": "^19.3.1"},
   "acceptance_test_ids": []
 }
 ```

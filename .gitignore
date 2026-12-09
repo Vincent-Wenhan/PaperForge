@@ -55,6 +55,7 @@ data/
 # Node (web/)
 node_modules/
 .next/
+/web/.next-e2e/
 out/
 build/
 *.tsbuildinfo
@@ -74,3 +75,6 @@ logs/
 
 # Claude Code session state
 .claude/
+
+# Installed offline editor runtime
+/web/public/vendor/monaco/

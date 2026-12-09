@@ -1,30 +1,39 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 type Theme = "light" | "dark";
 
 const THEME_KEY = "paperforge-theme";
+const mediaQuery = "(prefers-color-scheme: dark)";
+
+function readTheme(): Theme {
+  const stored = localStorage.getItem(THEME_KEY);
+  if (stored === "dark" || stored === "light") return stored;
+  return window.matchMedia?.(mediaQuery).matches ? "dark" : "light";
+}
+
+function subscribe(notify: () => void) {
+  const media = window.matchMedia?.(mediaQuery);
+  window.addEventListener(THEME_KEY, notify);
+  window.addEventListener("storage", notify);
+  media?.addEventListener?.("change", notify);
+  return () => {
+    window.removeEventListener(THEME_KEY, notify);
+    window.removeEventListener("storage", notify);
+    media?.removeEventListener?.("change", notify);
+  };
+}
+
+function setTheme(next: Theme) {
+  localStorage.setItem(THEME_KEY, next);
+  window.dispatchEvent(new Event(THEME_KEY));
+}
 
 export function useTheme() {
-  const [theme, setThemeState] = useState<Theme>("light");
-
+  const theme = useSyncExternalStore(subscribe, readTheme, () => "light" as Theme);
   useEffect(() => {
-    const stored = localStorage.getItem(THEME_KEY) as Theme | null;
-    const prefersDark = typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const initial: Theme = stored ?? (prefersDark ? "dark" : "light");
-    setThemeState(initial);
-    document.documentElement.classList.toggle("dark", initial === "dark");
-  }, []);
-
-  const setTheme = (next: Theme) => {
-    setThemeState(next);
-    localStorage.setItem(THEME_KEY, next);
-    document.documentElement.classList.toggle("dark", next === "dark");
-  };
-
-  const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
-
-  return { theme, setTheme, toggleTheme };
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+  return { theme, setTheme, toggleTheme: () => setTheme(theme === "dark" ? "light" : "dark") };
 }

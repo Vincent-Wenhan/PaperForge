@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
 // Preview iframe refresh signal + save-triggered incremental check scheduling.
@@ -9,9 +9,9 @@ import { api } from "@/lib/api";
 export function usePreview(
   appArtifactId: string | undefined,
   runId: string | undefined,
-  headRevisionId: string | null,
 ) {
   const checkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (checkTimer.current) clearTimeout(checkTimer.current); }, []);
   const [previewNonce, setPreviewNonce] = useState(0);
 
   // The revision id the check targets is passed explicitly by the caller so a

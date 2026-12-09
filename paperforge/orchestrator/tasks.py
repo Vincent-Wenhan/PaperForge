@@ -9,7 +9,7 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Coroutine
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +193,7 @@ class RunQueue:
 
         cfg = get_config()
         worker_id = cfg.WORKER_ID
-        lease_until = datetime.utcnow() + timedelta(seconds=cfg.WORKER_LEASE_SECONDS)
+        lease_until = datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=cfg.WORKER_LEASE_SECONDS)
         claimed = storage.claim_task(
             task_id=task_id,
             worker_id=worker_id,
@@ -294,7 +294,7 @@ class RunQueue:
     async def _heartbeat(self, task_id, worker_id, *, interval, lease_seconds, storage, lease_lost):
         while True:
             await asyncio.sleep(interval)
-            lease_until = (datetime.utcnow() + timedelta(seconds=lease_seconds)).isoformat()
+            lease_until = (datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=lease_seconds)).isoformat()
             ok = storage.renew_task_lease(
                 task_id=task_id,
                 worker_id=worker_id,

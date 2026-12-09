@@ -84,7 +84,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel Run */
+        /**
+         * Cancel Run
+         * @description Cancel the run's current active task.
+         *
+         *     Task-level stop: the Run stays an active persistent thread and remains
+         *     available for follow-up messages. Kept for backward compatibility; the
+         *     new task-level endpoint lives on the tasks router.
+         */
         post: operations["cancel_run_api_runs__run_id__cancel_post"];
         delete?: never;
         options?: never;
@@ -103,12 +110,12 @@ export interface paths {
         put?: never;
         /**
          * Attach Paper
-         * @description Attach a library paper to a run (doc 4.4).
+         * @description Attach a library paper to a run.
          */
         post: operations["attach_paper_api_runs__run_id__papers__paper_id__post"];
         /**
          * Detach Paper
-         * @description Detach a paper from a run (doc 4.4).
+         * @description Detach a paper from a run.
          */
         delete: operations["detach_paper_api_runs__run_id__papers__paper_id__delete"];
         options?: never;
@@ -145,7 +152,7 @@ export interface paths {
         };
         /**
          * Get Run State
-         * @description Aggregate run state in one request (doc 1A.6).
+         * @description Aggregate run state in one request.
          *
          *     Returns run, messages, artifacts, sandbox, pending_approvals,
          *     and event_cursor so the frontend can hydrate in a single shot
@@ -196,6 +203,11 @@ export interface paths {
          *
          *     `paper_ids` attach library papers as explicit context so the LLM never
          *     has to guess server file paths.
+         *
+         *     Returns the full created ``message`` and ``task`` (not just ``task_id``)
+         *     so the client can reconcile its optimistic user message and upsert the new
+         *     Task without a second round-trip. ``event_cursor`` is the run-level max seq
+         *     so the client can resume SSE from that point.
          */
         post: operations["send_message_api_runs__run_id__messages_post"];
         delete?: never;
@@ -347,7 +359,7 @@ export interface paths {
         };
         /**
          * Get Latest Sandbox
-         * @description Get the most recent sandbox for a run (doc 1A.11).
+         * @description Get the most recent sandbox for a run.
          *
          *     Used by the frontend during hydration to restore the active sandbox
          *     without relying on transient SSE events.
@@ -470,60 +482,77 @@ export interface paths {
         };
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        get: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        get: operations["proxy_preview_get"];
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        put: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        put: operations["proxy_preview_put"];
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        post: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        post: operations["proxy_preview_post"];
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        delete: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        delete: operations["proxy_preview_delete"];
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        options: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        options: operations["proxy_preview_options"];
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        head: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        head: operations["proxy_preview_head"];
         /**
          * Proxy Preview
-         * @description Proxy a request to the sandbox's Next.js dev server (doc 18.3).
+         * @description Proxy a request to the sandbox's Next.js dev server.
          *
          *     Uses the shared lifespan AsyncClient and streams the upstream response
          *     so large payloads / SSE are not fully buffered server-side.
          */
-        patch: operations["proxy_preview_api_preview__sandbox_id___path__put"];
+        patch: operations["proxy_preview_patch"];
+        trace?: never;
+    };
+    "/api/files/sandboxes/{sandbox_id}/files/{file_path}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Single File */
+        get: operations["download_single_file_api_files_sandboxes__sandbox_id__files__file_path__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/files/sandboxes/{sandbox_id}/files/{file_path}": {
@@ -603,31 +632,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Download Sandbox Zip
-         * @description Download the entire sandbox app as a ZIP file.
-         */
+        /** Download Sandbox Zip */
         get: operations["download_sandbox_zip_api_files_sandboxes__sandbox_id__download_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/files/sandboxes/{sandbox_id}/files/{file_path}/download": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Download Single File
-         * @description Download a single file from a sandbox (doc 8.4).
-         */
-        get: operations["download_single_file_api_files_sandboxes__sandbox_id__files__file_path__download_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -802,6 +808,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/apps/{app_id}/revisions/{revision_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Revision Diff */
+        get: operations["get_revision_diff_api_apps__app_id__revisions__revision_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/apps/{app_id}/revisions/{revision_id}/restore": {
         parameters: {
             query?: never;
@@ -848,6 +871,31 @@ export interface paths {
         /** Write File */
         put: operations["write_file_api_apps__app_id__files__file_path__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{app_id}/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Incremental Checks
+         * @description Run a lightweight, non-LLM typecheck after a user save.
+         *
+         *     Only TypeScript is checked (npm run build is too heavy for a keystroke
+         *     debounce). The result is persisted as a reusable verification_report
+         *     artifact scoped to a revision so the Tests tab can show incremental
+         *     results without a full verify_app pass.
+         */
+        post: operations["run_incremental_checks_api_apps__app_id__checks_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -952,11 +1000,31 @@ export interface paths {
         };
         /**
          * Get Task Steps
-         * @description Per-task step timeline, oldest first — survives reload (doc 16).
+         * @description Per-task step timeline, oldest first — survives reload.
          */
         get: operations["get_task_steps_api_runs__run_id__tasks__task_id__steps_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/tasks/{task_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Task
+         * @description Cancel a single task, leaving the Run usable as a persistent thread.
+         */
+        post: operations["cancel_task_api_runs__run_id__tasks__task_id__cancel_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1012,8 +1080,12 @@ export interface components {
             approval_id: string;
             /** Run Id */
             run_id: string;
+            /** Task Id */
+            task_id?: string | null;
             /** Tool */
             tool: string;
+            /** Tool Name */
+            tool_name?: string | null;
             /** Args */
             args?: {
                 [key: string]: unknown;
@@ -1037,6 +1109,11 @@ export interface components {
         Body_upload_paper_api_library_upload_post: {
             /** File */
             file: string;
+        };
+        /** CheckRequest */
+        CheckRequest: {
+            /** Revision Id */
+            revision_id: string;
         };
         /** FileCreate */
         FileCreate: {
@@ -1083,6 +1160,25 @@ export interface components {
              */
             mode: "start" | "queue" | "interrupt";
         };
+        /** MessageCreateResult */
+        MessageCreateResult: {
+            /** Status */
+            status: string;
+            /** Run Id */
+            run_id: string;
+            /** Message */
+            message: {
+                [key: string]: unknown;
+            };
+            /** Task */
+            task: {
+                [key: string]: unknown;
+            };
+            /** Task Id */
+            task_id: string;
+            /** Event Cursor */
+            event_cursor: number;
+        };
         /** PaperUpdate */
         PaperUpdate: {
             /** Title */
@@ -1114,25 +1210,25 @@ export interface components {
             created_at: string;
             /** Updated At */
             updated_at: string;
-            /**
-             * Product Status
-             * @default null
-             */
+            /** Product Status */
             product_status?: string | null;
-        };
-        /** RunListResponse */
-        RunListResponse: {
-            /** Items */
-            items: import("./schema").components["schemas"]["Run"][];
-            /** Next Cursor */
-            next_cursor?: string | null;
-            /** Has More */
-            has_more: boolean;
         };
         /** RunCreate */
         RunCreate: {
             /** Title */
             title?: string | null;
+        };
+        /** RunListResponse */
+        RunListResponse: {
+            /** Items */
+            items: components["schemas"]["Run"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
         };
         /** RunUpdate */
         RunUpdate: {
@@ -1224,6 +1320,18 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** WorkspaceFileWrite */
+        WorkspaceFileWrite: {
+            /** Content */
+            content: string;
+            /** Base Revision Id */
+            base_revision_id: string | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
     };
     responses: never;
     parameters: never;
@@ -1236,10 +1344,12 @@ export interface operations {
     list_runs_api_runs_get: {
         parameters: {
             query?: {
-                limit?: number;
-                offset?: number;
-                query?: string | null;
+                q?: string | null;
+                status?: string | null;
+                paper_id?: string | null;
                 archived?: boolean;
+                cursor?: string | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -1253,7 +1363,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Run"][];
+                    "application/json": components["schemas"]["RunListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1717,9 +1827,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MessageCreateResult"];
                 };
             };
             /** @description Validation Error */
@@ -2225,7 +2333,7 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2257,7 +2365,7 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_put: {
         parameters: {
             query?: never;
             header?: never;
@@ -2289,7 +2397,7 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2321,7 +2429,7 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_delete: {
         parameters: {
             query?: never;
             header?: never;
@@ -2353,7 +2461,7 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_options: {
         parameters: {
             query?: never;
             header?: never;
@@ -2385,7 +2493,7 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_head: {
         parameters: {
             query?: never;
             header?: never;
@@ -2417,13 +2525,45 @@ export interface operations {
             };
         };
     };
-    proxy_preview_api_preview__sandbox_id___path__put: {
+    proxy_preview_patch: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 sandbox_id: string;
                 path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_single_file_api_files_sandboxes__sandbox_id__files__file_path__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandbox_id: string;
+                file_path: string;
             };
             cookie?: never;
         };
@@ -2669,38 +2809,6 @@ export interface operations {
             header?: never;
             path: {
                 sandbox_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    download_single_file_api_files_sandboxes__sandbox_id__files__file_path__download_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                sandbox_id: string;
-                file_path: string;
             };
             cookie?: never;
         };
@@ -3055,6 +3163,42 @@ export interface operations {
             };
         };
     };
+    get_revision_diff_api_apps__app_id__revisions__revision_id__diff_get: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+            };
+            header?: never;
+            path: {
+                app_id: string;
+                revision_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     restore_revision_api_apps__app_id__revisions__revision_id__restore_post: {
         parameters: {
             query?: {
@@ -3176,7 +3320,46 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["FileWrite"];
+                "application/json": components["schemas"]["WorkspaceFileWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_incremental_checks_api_apps__app_id__checks_post: {
+        parameters: {
+            query?: {
+                run_id?: string | null;
+            };
+            header?: never;
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckRequest"];
             };
         };
         responses: {
@@ -3547,6 +3730,40 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_task_api_runs__run_id__tasks__task_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

@@ -62,7 +62,7 @@ SAFE_SCRIPTS: dict[str, str] = {
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "lint": "next lint",
+    "lint": "eslint app",
 }
 
 
@@ -219,7 +219,7 @@ async def generate_nextjs_app(
 def write_safe_package_json(app_dir: Path, manifest: dict[str, Any]) -> None:
     """Write a package.json pinned to SAFE_SCRIPTS and allowed dependencies."""
     pkg_path = app_dir / "package.json"
-    template_pkg = json.loads(pkg_path.read_text(encoding="utf-8")) if pkg_path.exists() else {}
+    template_pkg = json.loads((TEMPLATE_DIR / "package.json").read_text(encoding="utf-8"))
 
     deps = manifest.get("dependencies", {}) or {}
     # ALLOWED_DEPENDENCIES is enforced by AppManifest, but we double-check
@@ -231,12 +231,23 @@ def write_safe_package_json(app_dir: Path, manifest: dict[str, Any]) -> None:
             f"Refusing to declare non-allowlist dependencies: {sorted(blocked)}"
         )
 
+    optional_versions = {"zod": "3.25.76", "recharts": "2.15.4", "date-fns": "4.4.0"}
+    dependencies = dict(template_pkg.get("dependencies", {}))
+    for name in deps:
+        if name in optional_versions:
+            dependencies[name] = optional_versions[name]
+        elif name not in dependencies:
+            raise ValueError(f"Missing template dependency: {name}")
+    if dependencies != template_pkg.get("dependencies"):
+        # The template lock describes the base app. npm will lock the expanded set on install.
+        (app_dir / "package-lock.json").unlink(missing_ok=True)
+
     pkg = {
         "name": manifest.get("app_id", "generated-app"),
         "version": "0.1.0",
         "private": True,
         "scripts": SAFE_SCRIPTS,
-        "dependencies": {**template_pkg.get("dependencies", {}), **deps},
+        "dependencies": dependencies,
         "devDependencies": template_pkg.get("devDependencies", {}),
     }
     pkg_path.write_text(json.dumps(pkg, indent=2), encoding="utf-8")

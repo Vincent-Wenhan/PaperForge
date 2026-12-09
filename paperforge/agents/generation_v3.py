@@ -90,18 +90,11 @@ async def plan_workspace(prd: dict, llm: LLMClient) -> WorkspacePlan:
 
 
 def _existing_files(workspace: Path) -> set[str]:
-    blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
-    files: set[str] = set()
-    if not workspace.exists():
-        return files
-    for path in workspace.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(workspace).parts
-        if any(part in blocked for part in rel):
-            continue
-        files.add("/".join(rel))
-    return files
+    from paperforge.storage.workspace_files import workspace_entries
+
+    if not workspace.is_dir():
+        return set()
+    return {p.relative_to(workspace).as_posix() for p in workspace_entries(workspace) if p.is_file()}
 
 
 def build_generation_context(
@@ -238,25 +231,9 @@ def write_batch_files(
 
 def _merge_dependencies(workspace: Path, dependencies: dict[str, str]) -> None:
     """Merge plan-declared deps into package.json, pinning scripts to SAFE_SCRIPTS."""
-    from paperforge.agents.nextjs_generator import SAFE_SCRIPTS
-    from paperforge.schemas.app_manifest import ALLOWED_DEPENDENCIES
+    from paperforge.agents.nextjs_generator import write_safe_package_json
 
-    pkg_path = workspace / "package.json"
-    pkg = (
-        json.loads(pkg_path.read_text(encoding="utf-8"))
-        if pkg_path.exists()
-        else {}
-    )
-    blocked = {
-        name: version
-        for name, version in dependencies.items()
-        if name not in ALLOWED_DEPENDENCIES
-    }
-    if blocked:
-        raise ValueError(f"Refusing to declare non-allowlist dependencies: {sorted(blocked)}")
-    pkg["scripts"] = SAFE_SCRIPTS
-    pkg["dependencies"] = {**(pkg.get("dependencies") or {}), **dependencies}
-    pkg_path.write_text(json.dumps(pkg, indent=2), encoding="utf-8")
+    write_safe_package_json(workspace, {"app_id": "generated-app", "dependencies": dependencies})
 
 
 async def generate_nextjs_app_v3(

@@ -21,13 +21,13 @@ class Sandbox:
 **容器配置**:
 ```python
 CONTAINER_CONFIG = {
-    "image": "node:20-alpine",
-    "command": "sh -c 'npm install && npm run dev -- --port {port} --hostname 0.0.0.0'",
+    "image": "node:22-alpine",
+    "command": "sh -c 'npm run dev -- --port 3000 --hostname 0.0.0.0'",
     "volumes": {
         "{app_path}": {"bind": "/app", "mode": "rw"}
     },
     "working_dir": "/app",
-    "ports": None,  # 动态分配
+    "ports": {"3000/tcp": ("127.0.0.1", preview_port)},
     "environment": [
         "NODE_ENV=development",
         "WATCHPACK_POLLING=true",  # Windows 文件监听
@@ -299,10 +299,10 @@ CREATE TABLE sandboxes (
 
 ## 11. 容器镜像预构建
 
-第一次启动会拉 `node:20-alpine` 镜像,可能很慢。可以在安装时预拉:
+构建与预览使用本机已有的镜像，在首次运行前执行以下命令。
 
 ```bash
-docker pull node:20-alpine
+docker pull node:22-alpine
 ```
 
 或者提供一个 `docker-compose.yml` 预配置好。
@@ -337,7 +337,7 @@ async def stream_logs(sandbox_id: str):
 
 ## 关键决策总结
 
-1. **Docker 容器**:每个 app 一个容器,`node:20-alpine` 镜像
+1. **Docker 容器**:每个 app 一个容器,`node:22-alpine` 镜像
 2. **端口动态分配**:避免冲突
 3. **Preview 代理**:通过 PaperForge 后端代理,避免 localhost 问题
 4. **HMR**:Next.js dev server 自带,文件改动自动刷新

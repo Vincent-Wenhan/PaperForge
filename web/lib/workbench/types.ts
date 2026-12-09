@@ -19,6 +19,7 @@ export interface EditorTab {
   saveState: EditorSaveState;
   workspaceId?: string;
   baseRevisionId?: string | null;
+  reloadVersion?: number;
 }
 
 export interface TreeNode {

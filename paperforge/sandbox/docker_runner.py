@@ -1,7 +1,7 @@
 """Docker sandbox manager.
 
 Starts a Docker container per generated app, with:
-- node:20-alpine image
+- configured Node.js image
 - mounted app directory
 - dynamic port allocation
 - memory and CPU limits
@@ -42,9 +42,12 @@ def docker_available() -> bool:
         return False
     try:
         client = docker.from_env()
-        client.ping()
-        return True
-    except (DockerException, Exception):
+        try:
+            client.ping()
+            return True
+        finally:
+            client.close()
+    except Exception:
         return False
 
 
@@ -143,15 +146,18 @@ class DockerSandboxManager:
             # Sandbox no longer runs install/build itself — that's the
             # BuildRunner's job (called by the verifier). The sandbox
             # assumes node_modules and .next/ are already present.
+            network = "bridge" if use_network else self._preview_network()
             container = self._client.containers.create(
                 image=image,
                 command="sh -c 'npm run dev -- --port 3000 --hostname 0.0.0.0'",
                 volumes={str(app_path): {"bind": "/app", "mode": "rw"}},
                 working_dir="/app",
-                ports={"3000/tcp": preview_port},
+                ports={"3000/tcp": ("127.0.0.1", preview_port)},
                 environment={
                     "NODE_ENV": "development",
                     "WATCHPACK_POLLING": "true",
+                    "HOME": "/tmp",
+                    "NEXT_TELEMETRY_DISABLED": "1",
                 },
                 detach=True,
                 mem_limit=mem_limit,
@@ -162,7 +168,8 @@ class DockerSandboxManager:
                 security_opt=["no-new-privileges"],
                 read_only=True,
                 tmpfs={"/tmp": "size=64m"},
-                network_disabled=not use_network,
+                network=network,
+                cap_drop=["ALL"],
             )
 
             container.start()
@@ -197,6 +204,17 @@ class DockerSandboxManager:
             sandbox_record["preview_status"] = "degraded"
             sandbox_record["error"] = str(e)
             return sandbox_record
+
+    def _preview_network(self) -> str:
+        """An internal bridge allows local preview ports without external egress."""
+        name = "paperforge-preview-internal"
+        try:
+            network = self._client.networks.get(name)
+        except NotFound:
+            network = self._client.networks.create(name, driver="bridge", internal=True, check_duplicate=True)
+        if not network.attrs.get("Internal"):
+            raise RuntimeError("Preview network must be internal")
+        return network.name
 
     async def stop(self, sandbox_id: str) -> dict[str, Any]:
         """Stop a running sandbox."""

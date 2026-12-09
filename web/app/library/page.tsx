@@ -1,75 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { api } from "@/lib/api";
-import type { ApiPaper } from "@/lib/api/types";
-import { Sidebar } from "@/components/Sidebar";
+import Link from "next/link";
+import { ArrowUpRight, FileText } from "lucide-react";
+import { LibraryShell } from "@/components/shell/LibraryShell";
 
 export default function LibraryPage() {
-  const router = useRouter();
-  const [papers, setPapers] = useState<ApiPaper[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const loadAll = useCallback(() => {
-    api.listLibrary()
-      .then((libResp) => {
-        setPapers(libResp.papers || []);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  const handleNewRun = async () => {
-    const run = await api.createRun("New Run");
-    router.push(`/runs/${run.id}`);
-  };
-
-  return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      <Sidebar
-        library={papers}
-        onNewRun={handleNewRun}
-        onSelectRun={(id) => router.push(`/runs/${id}`)}
-        onRunsChanged={loadAll}
-        onLibraryChanged={loadAll}
-        onOpenPaper={(paperId) => router.push(`/library/${paperId}`)}
-      />
-      <div className="flex-1 overflow-y-auto p-6">
-        <h1 className="text-2xl font-semibold mb-4">Paper Library</h1>
-        {loading ? (
-          <div className="space-y-2">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-16 w-full bg-muted animate-pulse rounded" />
-            ))}
-          </div>
-        ) : papers.length === 0 ? (
-          <p className="text-muted-foreground">
-            No papers in the library yet. Upload a paper from the sidebar.
-          </p>
-        ) : (
-          <ul className="divide-y divide-border border border-border rounded">
-            {papers.map((p) => (
-              <li
-                key={p.paper_id}
-                className="p-4 hover:bg-accent cursor-pointer flex items-center justify-between"
-                onClick={() => router.push(`/library/${p.paper_id}`)}
-              >
-                <div className="flex flex-col">
-                  <span className="font-medium">{p.title}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {p.status} · {p.created_at ? new Date(p.created_at).toLocaleString() : ""}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+  return <LibraryShell>{({ papers, error, loading }) => (
+    <section className="mx-auto max-w-4xl px-6 py-12 md:px-12">
+      <div className="flex items-baseline justify-between gap-3 border-b-2 border-foreground pb-5">
+        <h1 className="font-serif text-4xl tracking-tight">Paper Library</h1>
+        {!loading && !error && <span className="text-sm text-muted-foreground">{papers.length} {papers.length === 1 ? "paper" : "papers"}</span>}
       </div>
-    </div>
-  );
+      {loading ? <p role="status" className="py-6">Loading papers…</p> : papers.length > 0 ? (
+        <ul className="divide-y divide-border">{papers.map((p) => <li key={p.paper_id}>
+          <Link href={`/library/${p.paper_id}`} className="flex items-center gap-4 py-4 hover:bg-muted">
+            <FileText className="shrink-0 text-muted-foreground" size={20} />
+            <span className="min-w-0"><span className="block break-words font-medium">{p.title}</span>
+              <span className="text-xs text-muted-foreground">{p.status}</span></span>
+            <ArrowUpRight className="ml-auto shrink-0" size={16} />
+          </Link>
+        </li>)}</ul>
+      ) : !error && <p className="py-8 text-muted-foreground">Your library is empty. Choose Add Paper in the navigation to upload a PDF.</p>}
+    </section>
+  )}</LibraryShell>;
 }

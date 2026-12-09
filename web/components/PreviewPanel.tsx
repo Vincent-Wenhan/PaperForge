@@ -11,8 +11,8 @@ import { ChangesList } from "./workbench/ChangesList";
 import { TestsTab } from "./workbench/TestsTab";
 import { ArtifactsList } from "./workbench/ArtifactsList";
 import { ConflictDialog } from "./workbench/ConflictDialog";
-import { requestReveal } from "./workbench/CodeEditor";
 import { useWorkspace } from "@/lib/workbench/useWorkspace";
+import { FileActions } from "./workbench/FileActions";
 import { useEditorTabs } from "@/lib/workbench/useEditorTabs";
 import { usePreview } from "@/lib/workbench/usePreview";
 import type { WorkbenchTarget } from "@/lib/workbench/types";
@@ -46,10 +46,16 @@ const TAB_BY_TARGET: Record<WorkbenchTarget["tab"], Tab> = {
 export function PreviewPanel() {
   const currentRun = useAppStore((s) => s.currentRun);
   const sandbox = useAppStore((s) => s.sandbox);
+  const appArtifactId = useAppStore((s) => s.artifacts.find((a) => a.type === "nextjs_app")?.id);
+  return <WorkspacePanel key={JSON.stringify([currentRun?.id, appArtifactId ?? sandbox?.id])} appArtifactId={appArtifactId} />;
+}
+
+function WorkspacePanel({ appArtifactId }: { appArtifactId?: string }) {
+  const currentRun = useAppStore((s) => s.currentRun);
+  const sandbox = useAppStore((s) => s.sandbox);
   const preview = useAppStore((s) => s.preview);
   const artifacts = useAppStore((s) => s.artifacts);
   const events = useAppStore((s) => s.events);
-  const appArtifactId = artifacts.find((artifact) => artifact.type === "nextjs_app")?.id;
   const workbenchRequest = useAppStore((s) => s.workbenchRequest);
   const openWorkbench = useAppStore((s) => s.openWorkbench);
   const { toast } = useToast();
@@ -62,33 +68,29 @@ export function PreviewPanel() {
   const [restoring, setRestoring] = useState(false);
   const [changesRefreshToken, setChangesRefreshToken] = useState(0);
 
-  const { tree, currentRevisionId, refreshTree, treeError } = useWorkspace(
+  const { tree, refreshTree, treeError } = useWorkspace(
     appArtifactId,
     currentRun?.id,
-    0,
   );
 
   const {
     tabs,
     activeTabPath,
-    setActiveTabPath,
     conflict,
     setConflict,
-    revealLine,
+    reveal,
     openFile,
     openFileAtLine,
     reloadFile,
     closeTab,
     updateTabContent,
     saveFile,
-    saveFileForced,
     reloadAllTabs,
-  } = useEditorTabs(appArtifactId, currentRun?.id, sandbox, currentRevisionId);
+  } = useEditorTabs(appArtifactId, currentRun?.id, sandbox);
 
   const { scheduleIncrementalCheck, refreshPreview, previewNonce } = usePreview(
     appArtifactId,
     currentRun?.id,
-    currentRevisionId,
   );
 
   const targetSeqRef = useRef<number | null>(null);
@@ -102,14 +104,7 @@ export function PreviewPanel() {
     setActiveTab(TAB_BY_TARGET[target.tab]);
     if (target.tab === "code" && "filePath" in target && target.filePath) {
       const line = "line" in target ? target.line : undefined;
-      requestReveal(target.filePath, line);
-      const existing = tabs.find((t) => t.path === target.filePath);
-      if (existing) {
-        setActiveTabPath(target.filePath);
-        if (line != null) void openFileAtLine(target.filePath, line);
-      } else {
-        void openFileAtLine(target.filePath, line);
-      }
+      void openFileAtLine(target.filePath, line);
     }
     if (target.tab === "changes") {
       if ("revisionId" in target && target.revisionId) setChangesRevisionId(target.revisionId);
@@ -121,7 +116,7 @@ export function PreviewPanel() {
     if (target.tab === "artifacts" && "artifactId" in target && target.artifactId) {
       setArtifactsArtifactId(target.artifactId);
     }
-  }, [workbenchRequest, tabs, openFileAtLine]);
+  }, [workbenchRequest, openFileAtLine]);
 
   // Wire save → incremental check (the only path that triggers a typecheck).
   // The check is scheduled only on an explicit successful save result, and the
@@ -148,9 +143,9 @@ export function PreviewPanel() {
 
   const handleForce = useCallback(async () => {
     if (!conflict) return;
-    const result = await saveFileForced(conflict.path);
+    const result = await saveFile(conflict.path, true);
     if (result.ok) scheduleIncrementalCheck(result.revisionId);
-  }, [conflict, saveFileForced, scheduleIncrementalCheck]);
+  }, [conflict, saveFile, scheduleIncrementalCheck]);
 
   const handleReload = useCallback(async () => {
     if (!conflict) return;
@@ -227,9 +222,15 @@ export function PreviewPanel() {
             tree={tree}
             tabs={tabs}
             activeTabPath={activeTabPath}
-            sandbox={sandbox}
+            actions={<FileActions appId={appArtifactId} sandboxId={sandbox?.id} runId={currentRun?.id}
+              activePath={activeTabPath} tabs={tabs} onChanged={async (removed, next) => {
+                if (removed) tabs.filter((t) => t.path === removed || t.path.startsWith(removed + "/")).forEach((t) => closeTab(t.path));
+                await refreshTree();
+                setChangesRefreshToken((n) => n + 1);
+                if (next) await openFile(next);
+              }} />}
             treeError={treeError}
-            revealLine={revealLine}
+            reveal={reveal}
             onOpenFile={openFile}
             onCloseTab={closeTab}
             onSaveFile={handleSave}

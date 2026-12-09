@@ -10,11 +10,16 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from paperforge.config import get_config
+from paperforge.storage.workspace_files import MAX_FILE_SIZE, workspace_entries, workspace_path
+
+
+class SnapshotUnavailable(RuntimeError):
+    """A recorded revision has a missing or unreadable snapshot."""
 
 
 @dataclass(frozen=True)
@@ -309,17 +314,18 @@ class Storage:
         it no longer contains and writing back every tracked file. Used to roll
         a failed mutation back to a pre-mutation capture."""
         base = Path(app_path).resolve()
-        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
-        current_keys = {
-            "/".join(p.relative_to(base).parts)
-            for p in base.rglob("*")
-            if p.is_file()
-            and not any(part in blocked for part in p.relative_to(base).parts)
-        }
-        for key in current_keys - set(snapshot):
-            (base / key).unlink(missing_ok=True)
-        for key, content in snapshot.items():
-            self.write_text_atomic(base / key, content)
+        current = self._snapshot_workspace(base)
+        targets = {key: workspace_path(base, key) for key in snapshot}
+        for key, target in targets.items():
+            if target.is_file() and key not in current:
+                raise ValueError("An untracked file occupies a snapshot path")
+        for key in current.keys() - snapshot.keys():
+            workspace_path(base, key).unlink()
+        for key, target in targets.items():
+            if current.get(key) != snapshot[key]:
+                if target.is_dir():
+                    target.rmdir()  # Only replace an empty directory.
+                self.write_text_atomic(target, snapshot[key])
 
     def mutate_workspace(
         self,
@@ -438,7 +444,7 @@ class Storage:
     # ===== Runs =====
 
     def create_run(self, run_id: str, title: str, status: str = "active") -> dict[str, Any]:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 "INSERT INTO runs (id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -519,7 +525,7 @@ class Storage:
             return [dict(r) for r in rows]
 
     def update_run_status(self, run_id: str, status: str) -> None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
@@ -527,7 +533,7 @@ class Storage:
             )
 
     def update_run_phase(self, run_id: str, phase: str) -> None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE runs SET phase = ?, updated_at = ? WHERE id = ?",
@@ -549,7 +555,7 @@ class Storage:
             return row["status"] if row else None
 
     def touch_run(self, run_id: str) -> None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -574,14 +580,14 @@ class Storage:
         if not sets:
             return self.get_run(run_id)
         sets.append("updated_at = ?")
-        params.append(datetime.utcnow().isoformat())
+        params.append(self._now())
         params.append(run_id)
         with self._lock, self._conn() as conn:
             conn.execute(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", params)
         return self.get_run(run_id)
 
     def archive_run(self, run_id: str) -> dict[str, Any] | None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE runs SET archived_at = ?, updated_at = ? WHERE id = ?",
@@ -590,7 +596,7 @@ class Storage:
         return self.get_run(run_id)
 
     def restore_run(self, run_id: str) -> dict[str, Any] | None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE runs SET archived_at = NULL, updated_at = ? WHERE id = ?",
@@ -633,7 +639,7 @@ class Storage:
                     task_id,
                 ),
             )
-            now = datetime.utcnow().isoformat()
+            now = self._now()
             conn.execute(
                 "UPDATE runs SET last_message_at = ?, updated_at = ? WHERE id = ?",
                 (now, now, run_id),
@@ -778,7 +784,7 @@ class Storage:
                 "failed": "degraded",
                 "stopped": "stopped",
             }.get(status, "idle")
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT INTO sandboxes
@@ -846,7 +852,7 @@ class Storage:
         Callers that already generated a task_id to thread through the user
         message pass it here so User Message.task_id == Task.id.
         """
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         task_id = task_id or f"task_{uuid.uuid4().hex}"
         with self._lock, self._conn() as conn:
             conn.execute(
@@ -924,12 +930,12 @@ class Storage:
         if not sets:
             return self.get_task(task_id)
         sets.append("updated_at = ?")
-        params.append(datetime.utcnow().isoformat())
+        params.append(self._now())
         params.append(task_id)
         with self._lock, self._conn() as conn:
             if status in {"completed", "failed", "cancelled"}:
                 sets.append("completed_at = ?")
-                params.insert(-1, datetime.utcnow().isoformat())
+                params.insert(-1, self._now())
             conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", params)
         return self.get_task(task_id)
 
@@ -952,7 +958,7 @@ class Storage:
         Message + Task must commit or fail together: a partial relationship
         (message without task, or vice versa) would orphan conversation state.
         """
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         task_id = f"task_{uuid.uuid4().hex}"
 
         with self._lock, self._conn() as conn:
@@ -1232,7 +1238,8 @@ class Storage:
 
     @staticmethod
     def _now() -> str:
-        return datetime.utcnow().isoformat()
+        # Existing SQLite rows use sortable UTC timestamps without an offset.
+        return datetime.now(UTC).replace(tzinfo=None).isoformat()
 
     @staticmethod
     def _decode_step(d: dict[str, Any]) -> dict[str, Any]:
@@ -1274,7 +1281,7 @@ class Storage:
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE steps SET status = 'completed', summary = ?, completed_at = ? WHERE id = ?",
-                (summary, datetime.utcnow().isoformat(), step_id),
+                (summary, self._now(), step_id),
             )
             row = conn.execute("SELECT * FROM steps WHERE id = ?", (step_id,)).fetchone()
         return self._decode_step(dict(row)) if row else None
@@ -1283,7 +1290,7 @@ class Storage:
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE steps SET status = 'failed', detail = ?, completed_at = ? WHERE id = ?",
-                (error, datetime.utcnow().isoformat(), step_id),
+                (error, self._now(), step_id),
             )
             row = conn.execute("SELECT * FROM steps WHERE id = ?", (step_id,)).fetchone()
         return self._decode_step(dict(row)) if row else None
@@ -1291,20 +1298,18 @@ class Storage:
     # ===== Workspace revisions =====
 
     def _snapshot_workspace(self, app_path: Path) -> dict[str, str]:
-        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
         snapshot: dict[str, str] = {}
         if not app_path.exists():
             return snapshot
-        for path in app_path.rglob("*"):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(app_path).parts
-            if any(part in blocked for part in rel) or path.stat().st_size > 1_000_000:
+        for path in workspace_entries(app_path):
+            if not path.is_file() or path.stat().st_size > MAX_FILE_SIZE:
                 continue
             try:
-                snapshot["/".join(rel)] = path.read_text(encoding="utf-8")
-            except (UnicodeDecodeError, OSError):
+                content = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
                 continue
+            if "\x00" not in content:
+                snapshot[path.relative_to(app_path).as_posix()] = content
         return snapshot
 
     def create_workspace_revision(
@@ -1318,8 +1323,7 @@ class Storage:
         """Persist a bounded source snapshot and its changed-file list."""
         current = self._snapshot_workspace(Path(app_path).resolve())
         if parent_revision_id is None:
-            previous = self.list_workspace_revisions(app_id)
-            parent_revision_id = previous[0]["id"] if previous else None
+            parent_revision_id = self.head_workspace_revision(app_id)
         parent_snapshot: dict[str, str] = {}
         if parent_revision_id:
             parent = self.get_workspace_revision(parent_revision_id, include_snapshot=True)
@@ -1332,11 +1336,8 @@ class Storage:
         )
         revision_id = f"rev_{uuid.uuid4().hex[:10]}"
         snapshot_path = self.workspace_revisions_dir / f"{revision_id}.json"
-        snapshot_path.write_text(
-            json.dumps(current, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        now = datetime.utcnow().isoformat()
+        self.write_text_atomic(snapshot_path, json.dumps(current, ensure_ascii=False))
+        now = self._now()
         try:
             with self._lock, self._conn() as conn:
                 conn.execute(
@@ -1378,7 +1379,7 @@ class Storage:
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM workspace_revisions WHERE app_id = "
-                "? ORDER BY created_at DESC",
+                "? ORDER BY created_at DESC, rowid DESC",
                 (app_id,),
             ).fetchall()
         return [self._decode_workspace_revision(dict(row)) for row in rows]
@@ -1409,61 +1410,7 @@ class Storage:
         the workspace mutation lock so precondition-check, file write, snapshot
         and revision insert are atomic with respect to any concurrent save.
         """
-        current = self._snapshot_workspace(Path(app_path).resolve())
-        if parent_revision_id is None:
-            previous = self.list_workspace_revisions(app_id)
-            parent_revision_id = previous[0]["id"] if previous else None
-        parent_snapshot: dict[str, str] = {}
-        if parent_revision_id:
-            parent = self.get_workspace_revision(parent_revision_id, include_snapshot=True)
-            parent_snapshot = (parent or {}).get("snapshot") or {}
-
-        changed_files = sorted(
-            path
-            for path in set(current) | set(parent_snapshot)
-            if current.get(path) != parent_snapshot.get(path)
-        )
-        revision_id = f"rev_{uuid.uuid4().hex[:10]}"
-        snapshot_path = self.workspace_revisions_dir / f"{revision_id}.json"
-        snapshot_path.write_text(
-            json.dumps(current, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        now = datetime.utcnow().isoformat()
-        try:
-            with self._lock, self._conn() as conn:
-                conn.execute(
-                    """INSERT INTO workspace_revisions
-                       (id, run_id, app_id, parent_revision_id, source,
-                        changed_files, snapshot_path, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        revision_id,
-                        run_id,
-                        app_id,
-                        parent_revision_id,
-                        source,
-                        json.dumps(changed_files, ensure_ascii=False),
-                        str(snapshot_path),
-                        now,
-                    ),
-                )
-        except Exception:
-            try:
-                snapshot_path.unlink()
-            except OSError:
-                pass
-            raise
-        return {
-            "id": revision_id,
-            "revision_id": revision_id,
-            "run_id": run_id,
-            "app_id": app_id,
-            "parent_revision_id": parent_revision_id,
-            "source": source,
-            "changed_files": changed_files,
-            "created_at": now,
-        }
+        return self.create_workspace_revision(run_id, app_id, source, app_path, parent_revision_id)
 
     def get_workspace_revision(
         self,
@@ -1481,11 +1428,13 @@ class Storage:
         revision = self._decode_workspace_revision(dict(row))
         if include_snapshot:
             path = Path(revision["snapshot_path"])
-            if path.exists():
-                try:
-                    revision["snapshot"] = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    revision["snapshot"] = {}
+            try:
+                snapshot = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise SnapshotUnavailable("Workspace revision could not be read") from exc
+            if not isinstance(snapshot, dict) or not all(isinstance(v, str) for v in snapshot.values()):
+                raise SnapshotUnavailable("Invalid workspace revision format")
+            revision["snapshot"] = snapshot
         return revision
 
     def restore_workspace_revision(
@@ -1502,36 +1451,10 @@ class Storage:
         revision = self.get_workspace_revision(revision_id, include_snapshot=True)
         if not revision:
             return None
-        snapshot = revision.get("snapshot") or {}
         base = Path(app_path).resolve()
-        blocked = {"node_modules", ".next", ".git", "dist", "build", ".cache", ".paperforge-check"}
-
-        # Snapshot the current on-disk state first so a failure mid-restore can
-        # roll back to the pre-restore workspace rather than leaving it half
-        # overwritten.
         before = self._snapshot_workspace(base)
-
         try:
-            for path in base.rglob("*"):
-                if not path.is_file():
-                    continue
-                relative = path.relative_to(base).parts
-                if any(part in blocked for part in relative):
-                    continue
-                relative_key = "/".join(relative)
-                if relative_key not in snapshot:
-                    path.unlink()
-
-            for relative_key, content in snapshot.items():
-                target = (base / relative_key).resolve()
-                try:
-                    target.relative_to(base)
-                except (ValueError, RuntimeError) as exc:
-                    raise ValueError("Workspace snapshot contains an unsafe path") from exc
-                if any(part in blocked for part in target.relative_to(base).parts):
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                self.write_text_atomic(target, str(content))
+            self._restore_snapshot(base, revision["snapshot"])
         except Exception:
             self._restore_snapshot(base, before)
             raise
@@ -1578,7 +1501,7 @@ class Storage:
         status: str = "uploaded",
         card_path: str | None = None,
     ) -> dict[str, Any]:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT INTO papers (paper_id, title, pdf_path, card_path, status, created_at)
@@ -1614,7 +1537,7 @@ class Storage:
             return [dict(r) for r in rows]
 
     def update_paper_status(self, paper_id: str, status: str, card_path: str | None = None) -> None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             if card_path:
                 conn.execute(
@@ -1652,7 +1575,7 @@ class Storage:
         path = self._artifact_path(artifact_type, artifact_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT INTO artifacts
@@ -1703,7 +1626,7 @@ class Storage:
             return None
 
         path = Path(artifact["path"])
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         next_metadata = artifact.get("metadata") or {}
         if metadata is not None:
             next_metadata = {**next_metadata, **metadata}
@@ -1756,7 +1679,7 @@ class Storage:
         task_id: str | None = None,
     ) -> dict[str, Any]:
         approval_id = f"apv_{uuid.uuid4().hex[:8]}"
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT INTO approvals (id, run_id, tool_name, args, task_id, status, created_at)
@@ -1792,7 +1715,7 @@ class Storage:
             return d
 
     def resolve_approval(self, approval_id: str, approved: bool) -> dict[str, Any] | None:
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         status = "approved" if approved else "rejected"
         with self._lock, self._conn() as conn:
             cur = conn.execute(
@@ -1806,7 +1729,7 @@ class Storage:
 
     def expire_approval(self, approval_id: str) -> dict[str, Any] | None:
         """Expire an unresolved approval after its bounded wait window."""
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE approvals SET status = 'expired', resolved_at = ? "
@@ -1843,7 +1766,7 @@ class Storage:
 
     def attach_paper_to_run(self, run_id: str, paper_id: str) -> dict[str, Any]:
         """Attach a paper to a run. Idempotent."""
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute(
                 """INSERT OR IGNORE INTO run_papers (run_id, paper_id, attached_at)
@@ -1889,7 +1812,7 @@ class Storage:
         Uses BEGIN IMMEDIATE to serialize concurrent appenders so that
         each event gets a unique per-run seq even under contention.
         """
-        now = datetime.utcnow().isoformat()
+        now = self._now()
         with self._lock, self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1947,7 +1870,7 @@ class Storage:
                     seq,
                     type,
                     json.dumps(data, ensure_ascii=False) if data is not None else None,
-                    datetime.utcnow().isoformat(),
+                    self._now(),
                 ),
             )
 

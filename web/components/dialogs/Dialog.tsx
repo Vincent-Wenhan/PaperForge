@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 interface DialogProps {
   open: boolean;
@@ -20,6 +20,7 @@ export function Dialog({ open, onClose, title, children, footer, "aria-described
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
 
+  const close = useEffectEvent(onClose);
   useEffect(() => {
     if (!open) return;
     restoreRef.current = document.activeElement as HTMLElement | null;
@@ -29,7 +30,7 @@ export function Dialog({ open, onClose, title, children, footer, "aria-described
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        close();
         return;
       }
       if (e.key !== "Tab" || !panel) return;
@@ -52,7 +53,7 @@ export function Dialog({ open, onClose, title, children, footer, "aria-described
       document.removeEventListener("keydown", onKey);
       restoreRef.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

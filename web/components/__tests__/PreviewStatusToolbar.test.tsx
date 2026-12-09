@@ -15,7 +15,7 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
-vi.mock("@monaco-editor/react", () => ({
+vi.mock("../workbench/MonacoSurface", () => ({
   default: ({ children }: any) => <div>{children}</div>,
   loader: { config: () => {} },
 }));

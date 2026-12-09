@@ -99,6 +99,16 @@ function RevisionRow({
   const [pendingDirty, setPendingDirty] = useState(false);
   const { toast } = useToast();
 
+  const loadDiff = async () => {
+    if (files.length > 0) return;
+    try {
+      const detail = await api.getAppRevisionDiff(appArtifactId, revision.id, runId);
+      setFiles((detail.files as unknown as RevisionFile[]) || []);
+    } catch (err) {
+      toast({ title: "Could not load changes", description: err instanceof Error ? err.message : String(err), variant: "error" });
+    }
+  };
+
   useEffect(() => {
     if (autoOpen) {
       setExpanded(true);
@@ -109,16 +119,6 @@ function RevisionRow({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoOpen, revision.id]);
-
-  const loadDiff = async () => {
-    if (files.length > 0) return;
-    try {
-      const detail = await api.getAppRevisionDiff(appArtifactId, revision.id, runId);
-      setFiles((detail.files as unknown as RevisionFile[]) || []);
-    } catch (err) {
-      toast({ title: "Could not load changes", description: err instanceof Error ? err.message : String(err), variant: "error" });
-    }
-  };
 
   const toggle = () => {
     if (!expanded && files.length === 0) {

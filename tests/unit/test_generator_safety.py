@@ -10,6 +10,7 @@ import pytest
 
 from paperforge.agents.nextjs_generator import (
     SAFE_SCRIPTS,
+    TEMPLATE_DIR,
     generate_nextjs_app,
     write_safe_package_json,
 )
@@ -124,7 +125,7 @@ async def test_generator_pins_safe_scripts(storage: Storage, tmp_path: Path):
     # Scripts must be pinned to SAFE_SCRIPTS
     assert pkg["scripts"] == SAFE_SCRIPTS
     # Dependencies must be merged
-    assert pkg["dependencies"]["next"] == "^14.2.5"
+    assert pkg["dependencies"]["next"] == json.loads((TEMPLATE_DIR / "package.json").read_text())["dependencies"]["next"]
 
 
 @pytest.mark.asyncio

@@ -1,84 +1,45 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, fireEvent } from "@testing-library/react";
-import type { Sandbox } from "@/lib/store";
-
-const sandbox: Sandbox = {
-  id: "sb_1",
-  run_id: "run_1",
-  container_id: "container_1",
-  preview_port: 3001,
-  status: "running",
-};
-
-vi.mock("@/lib/api", () => ({
-  api: {
-    getFileTree: vi.fn().mockResolvedValue({ tree: [] }),
-    readFile: vi.fn().mockResolvedValue({ content: "" }),
-    writeFile: vi.fn().mockResolvedValue(undefined),
-    createEntry: vi.fn().mockResolvedValue(undefined),
-    renameEntry: vi.fn().mockResolvedValue(undefined),
-    deleteEntry: vi.fn().mockResolvedValue(undefined),
-    restartSandbox: vi.fn().mockResolvedValue(undefined),
-    stopSandbox: vi.fn().mockResolvedValue(undefined),
-    getPreviewUrl: (id: string) => `/preview/${id}`,
-  },
-}));
-
-vi.mock("@monaco-editor/react", () => ({
-  default: ({ children }: any) => <div>{children}</div>,
-  loader: { config: () => {} },
-}));
-
-import { PreviewPanel } from "../PreviewPanel";
-import { useAppStore } from "@/lib/store";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
+import { FileActions } from "../workbench/FileActions";
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  useAppStore.setState({
-    sandbox,
-    artifacts: [],
-    currentRun: null,
-    activeTab: "preview",
-  });
+afterEach(() => vi.restoreAllMocks());
+
+async function openActions() {
+  const onChanged = vi.fn().mockResolvedValue(undefined);
+  render(<FileActions appId="app" runId="run" activePath="page.ts" tabs={[]} onChanged={onChanged} />);
+  await userEvent.click(screen.getByRole("button", { name: "Manage files" }));
+  return { dialog: within(screen.getByRole("dialog")), onChanged };
+}
+
+it("renames the selected file through its form", async () => {
+  const rename = vi.spyOn(api, "renameAppEntry").mockResolvedValue({ path: "src/new.ts", renamed: true });
+  const { dialog, onChanged } = await openActions();
+  await userEvent.selectOptions(dialog.getByLabelText("Action"), "rename");
+  expect(dialog.getByLabelText("Workspace path")).toHaveValue("page.ts");
+  await userEvent.type(dialog.getByLabelText("New path"), "src/new.ts");
+  await userEvent.click(dialog.getByRole("button", { name: "Rename or move" }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith("page.ts", "src/new.ts"));
+  expect(rename).toHaveBeenCalledWith("app", "page.ts", "src/new.ts", "run");
 });
 
-describe("File rename/delete confirmation", () => {
-  it("renders preview tab with toolbar when sandbox exists", async () => {
-    await act(async () => {
-      render(<PreviewPanel />);
-    });
-    // Toolbar buttons should be present when sandbox is running
-    expect(useAppStore.getState().sandbox?.status).toBe("running");
-  });
+it("closes without deleting when dismissed", async () => {
+  const remove = vi.spyOn(api, "deleteAppEntry");
+  const { dialog } = await openActions();
+  await userEvent.selectOptions(dialog.getByLabelText("Action"), "delete");
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(remove).not.toHaveBeenCalled();
+});
 
-  it("rename flow: prompt returns new name → api.renameEntry called", async () => {
-    const promptSpy = vi.spyOn(window, "prompt").mockReturnValue("renamed.ts");
-    await act(async () => {
-      render(<PreviewPanel />);
-    });
-    // Call api.renameEntry directly to verify mock wiring
-    await api.renameEntry("sb_1", "old.ts", "renamed.ts");
-    expect(api.renameEntry).toHaveBeenCalledWith("sb_1", "old.ts", "renamed.ts");
-    expect(promptSpy).not.toHaveBeenCalled(); // prompt is inside component, not api
-    promptSpy.mockRestore();
-  });
-
-  it("delete flow: confirm returns true → api.deleteEntry called", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    await act(async () => {
-      render(<PreviewPanel />);
-    });
-    await api.deleteEntry("sb_1", "file.ts");
-    expect(api.deleteEntry).toHaveBeenCalledWith("sb_1", "file.ts");
-  });
-
-  it("delete flow: confirm returns false → api.deleteEntry not called by user action", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
-    await act(async () => {
-      render(<PreviewPanel />);
-    });
-    // Confirm we can verify the negative case
-    expect(window.confirm).not.toHaveBeenCalled();
-  });
+it("keeps the failed operation available to retry", async () => {
+  vi.spyOn(api, "deleteAppEntry").mockRejectedValueOnce(new Error("Workspace offline"))
+    .mockResolvedValueOnce({ path: "page.ts", deleted: true });
+  const { dialog, onChanged } = await openActions();
+  await userEvent.selectOptions(dialog.getByLabelText("Action"), "delete");
+  await userEvent.click(dialog.getByRole("button", { name: "Delete" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Workspace offline");
+  await userEvent.click(dialog.getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith("page.ts", undefined));
 });

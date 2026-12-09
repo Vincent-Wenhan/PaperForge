@@ -9,30 +9,7 @@ export function PrdView({ prd }: PrdViewProps) {
     return <div className="text-muted-foreground">No PRD</div>;
   }
 
-  const FeatureList = ({
-    title,
-    features,
-  }: {
-    title: string;
-    features?: any[];
-  }) => {
-    if (!features || features.length === 0) return null;
-    return (
-      <div>
-        <h4 className="text-xs font-semibold uppercase text-muted-foreground">
-          {title}
-        </h4>
-        <ul className="text-sm list-disc list-inside space-y-1">
-          {features.map((f: any, i: number) => (
-            <li key={i}>
-              <span className="font-medium">{f.name}</span>
-              {f.description && `: ${f.description}`}
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
-  };
+
 
   return (
     <div className="space-y-3">
@@ -56,3 +33,28 @@ export function PrdView({ prd }: PrdViewProps) {
     </div>
   );
 }
+
+const FeatureList = ({
+  title,
+  features,
+}: {
+  title: string;
+  features?: any[];
+}) => {
+  if (!features || features.length === 0) return null;
+  return (
+    <div>
+      <h4 className="text-xs font-semibold uppercase text-muted-foreground">
+        {title}
+      </h4>
+      <ul className="text-sm list-disc list-inside space-y-1">
+        {features.map((f: any, i: number) => (
+          <li key={i}>
+            <span className="font-medium">{f.name}</span>
+            {f.description && `: ${f.description}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};

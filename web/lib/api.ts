@@ -9,6 +9,10 @@ export function buildUrl(path: string): string {
   return path;
 }
 
+function encodeFilePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
 export function buildPaperPdfUrl(paperId: string): string {
   return buildUrl(`/api/library/${paperId}/pdf`);
 }
@@ -248,10 +252,10 @@ export const api = {
     return getJson(`/api/runs/${runId}/papers`);
   },
   readFile: async (sandboxId: string, path: string): Promise<{ path: string; content: string }> => {
-    return getJson(`/api/files/sandboxes/${sandboxId}/files/${path}`);
+    return getJson(`/api/files/sandboxes/${sandboxId}/files/${encodeFilePath(path)}`);
   },
   writeFile: async (sandboxId: string, path: string, content: string): Promise<{ path: string; saved: boolean }> => {
-    const resp = await fetch(buildUrl(`/api/files/sandboxes/${sandboxId}/files/${path}`), {
+    const resp = await fetch(buildUrl(`/api/files/sandboxes/${sandboxId}/files/${encodeFilePath(path)}`), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content }),
@@ -274,7 +278,7 @@ export const api = {
     newPath: string
   ): Promise<{ path: string; renamed: boolean }> => {
     return patchJson(
-      `/api/files/sandboxes/${sandboxId}/entries/${path}`,
+      `/api/files/sandboxes/${sandboxId}/entries/${encodeFilePath(path)}`,
       { new_path: newPath }
     );
   },
@@ -282,7 +286,7 @@ export const api = {
     sandboxId: string,
     path: string
   ): Promise<{ path: string; deleted: boolean }> => {
-    return deleteJson(`/api/files/sandboxes/${sandboxId}/entries/${path}`);
+    return deleteJson(`/api/files/sandboxes/${sandboxId}/entries/${encodeFilePath(path)}`);
   },
 
   // === Preview ===
@@ -325,7 +329,7 @@ export const api = {
   },
   readAppFile: async (appId: string, path: string, runId?: string): Promise<{ path: string; content: string; current_revision_id?: string | null }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return getJson<{ path: string; content: string; current_revision_id?: string | null }>(`/api/apps/${appId}/files/${path}${query}`);
+    return getJson<{ path: string; content: string; current_revision_id?: string | null }>(`/api/apps/${appId}/files/${encodeFilePath(path)}${query}`);
   },
   writeAppFile: async (
     appId: string,
@@ -336,7 +340,7 @@ export const api = {
     force?: boolean,
   ): Promise<{ path: string; saved: boolean; revision_id?: string }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return putJson(`/api/apps/${appId}/files/${path}${query}`, {
+    return putJson(`/api/apps/${appId}/files/${encodeFilePath(path)}${query}`, {
       content,
       base_revision_id: baseRevisionId ?? null,
       force: force ?? false,
@@ -357,7 +361,7 @@ export const api = {
     runId?: string,
   ): Promise<{ path: string; renamed: boolean }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return patchJson(`/api/apps/${appId}/entries/${path}${query}`, { new_path: newPath });
+    return patchJson(`/api/apps/${appId}/entries/${encodeFilePath(path)}${query}`, { new_path: newPath });
   },
   deleteAppEntry: async (
     appId: string,
@@ -365,7 +369,7 @@ export const api = {
     runId?: string,
   ): Promise<{ path: string; deleted: boolean }> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-    return deleteJson(`/api/apps/${appId}/entries/${path}${query}`);
+    return deleteJson(`/api/apps/${appId}/entries/${encodeFilePath(path)}${query}`);
   },
   downloadAppZip: async (appId: string, runId?: string): Promise<Blob> => {
     const query = runId ? `?run_id=${encodeURIComponent(runId)}` : "";

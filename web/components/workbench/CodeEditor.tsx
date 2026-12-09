@@ -1,36 +1,28 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useState } from "react";
+import type { editor } from "monaco-editor";
+import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "../Skeleton";
 import { useTheme } from "@/lib/useTheme";
 import { EditorTab, TreeNode } from "./types";
-import { loader } from "@monaco-editor/react";
-
-// Monaco's default loader pulls the editor runtime from jsdelivr; self-host the
-// bundled copy (web/public/monaco-editor) instead so the editor works offline
-// and behind a CDN-blocking proxy.
-loader.config({ paths: { vs: "/monaco-editor/min/vs" } });
-
-const MonacoEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
+const MonacoEditor = dynamic(() => import("./MonacoSurface"), {
   ssr: false,
   loading: () => <div className="p-4 text-muted-foreground">Loading editor...</div>,
 });
 
-// The last path+line requested for reveal, so a re-mount (restore reload) still
-// repositions the editor. Cleared once consumed so stale requests don't repeat.
-let pendingReveal: { path: string; line: number } | null = null;
-export function requestReveal(path: string, line?: number) {
-  if (line != null) pendingReveal = { path, line };
+function revealPosition(instance: editor.IStandaloneCodeEditor, line: number) {
+  instance.revealLineInCenter(line);
+  instance.setPosition({ lineNumber: line, column: 1 });
 }
 
 export function CodeEditor({
   tree,
   tabs,
   activeTabPath,
-  sandbox,
+  actions,
   treeError,
-  revealLine,
+  reveal,
   onOpenFile,
   onCloseTab,
   onSaveFile,
@@ -40,9 +32,9 @@ export function CodeEditor({
   tree: TreeNode[];
   tabs: EditorTab[];
   activeTabPath: string | null;
-  sandbox?: any;
+  actions?: React.ReactNode;
   treeError?: boolean;
-  revealLine?: number | null;
+  reveal?: { path: string; line: number } | null;
   onOpenFile: (path: string) => void;
   onCloseTab: (path: string) => void;
   onSaveFile: (path: string) => void;
@@ -61,6 +53,15 @@ export function CodeEditor({
     });
   };
 
+  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  useEffect(() => {
+    if (editorRef.current && reveal && reveal.path === activeTabPath) {
+      revealPosition(editorRef.current, reveal.line);
+    }
+  }, [reveal, activeTabPath]);
+
+  const saveActive = useRef<() => void>(() => {});
+  useEffect(() => { saveActive.current = () => { if (activeTabPath) onSaveFile(activeTabPath); }; }, [activeTabPath, onSaveFile]);
   const activeTab = tabs.find((t) => t.path === activeTabPath);
 
   useEffect(() => {
@@ -76,10 +77,11 @@ export function CodeEditor({
 
   return (
     <div className="flex h-full">
-      <div className="w-56 border-r border-border overflow-y-auto bg-muted/30 flex flex-col">
+      <div className="w-32 md:w-52 shrink-0 border-r border-border overflow-y-auto bg-muted/30 flex flex-col">
         <div className="flex items-center justify-between px-2 py-1 border-b border-border">
           <span className="text-xs font-semibold">FILES</span>
-          <div className="flex gap-1">
+          <div className="flex items-center gap-1">
+            {actions}
             <button
               onClick={onRefreshTree}
               className="text-xs hover:bg-muted rounded px-1"
@@ -102,7 +104,7 @@ export function CodeEditor({
         )}
       </div>
 
-      <div className="flex-1 flex flex-col">
+      <div className="min-w-0 flex-1 flex flex-col">
         {tabs.length > 0 && (
           <div className="flex items-center border-b border-border bg-muted/30 overflow-x-auto" role="tablist">
             {tabs.map((tab) => (
@@ -120,7 +122,7 @@ export function CodeEditor({
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    onCloseTab(tab.path);
+                    if (!tab.dirty || window.confirm(`Discard unsaved changes to ${tab.path}?`)) onCloseTab(tab.path);
                   }}
                   className="ml-1 hover:text-destructive"
                   aria-label="Close tab"
@@ -129,6 +131,13 @@ export function CodeEditor({
                 </button>
               </div>
             ))}
+            {activeTab?.dirty && (
+              <button type="button" onClick={() => onSaveFile(activeTab.path)}
+                disabled={activeTab.saveState === "saving"}
+                className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium hover:bg-accent disabled:opacity-50">
+                Save
+              </button>
+            )}
             {activeTab && (
               <span className="ml-auto shrink-0 px-3 text-xs text-muted-foreground" role="status">
                 {activeTab.saveState === "saving"
@@ -146,23 +155,20 @@ export function CodeEditor({
         {activeTab ? (
           <MonacoEditor
             height="100%"
+            path={activeTab.path}
             language={getLanguage(activeTab.path)}
-            value={activeTab.content}
+            key={JSON.stringify([activeTab.path, activeTab.reloadVersion])}
+            defaultValue={activeTab.content}
             onChange={(value) => onContentChange(activeTab.path, value || "")}
             onMount={(editor) => {
-              editor.addCommand(2048 | 49, () => onSaveFile(activeTab.path));
-              let targetLine: number | null = revealLine ?? null;
-              if (pendingReveal && pendingReveal.path === activeTab.path) {
-                targetLine = pendingReveal.line;
-                pendingReveal = null;
-              }
-              if (targetLine != null) {
-                editor.revealLineInCenter(targetLine);
-                editor.setPosition({ lineNumber: targetLine, column: 1 });
-              }
+              editor.addCommand(2048 | 49, () => saveActive.current());
+              editorRef.current = editor;
+              editor.onDidDispose(() => { if (editorRef.current === editor) editorRef.current = null; });
+              if (reveal?.path === activeTab.path) revealPosition(editor, reveal.line);
             }}
             theme={theme === "dark" ? "vs-dark" : "vs-light"}
             options={{
+              editContext: false,
               minimap: { enabled: false },
               fontSize: 13,
               wordWrap: "on",
@@ -211,12 +217,7 @@ function FileTreeView({
           </button>
           {isExpanded && node.children && (
             <div>
-              {node.children
-                .sort((a, b) => {
-                  if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
-                  return a.path.localeCompare(b.path);
-                })
-                .map((child) => renderNode(child, depth + 1))}
+              {node.children.map((child) => renderNode(child, depth + 1))}
             </div>
           )}
         </div>
@@ -237,12 +238,7 @@ function FileTreeView({
 
   return (
     <div>
-      {tree
-        .sort((a, b) => {
-          if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
-          return a.path.localeCompare(b.path);
-        })
-        .map((node) => renderNode(node))}
+      {tree.map((node) => renderNode(node))}
     </div>
   );
 }
@@ -256,47 +252,4 @@ export function getLanguage(path: string): string {
   if (path.endsWith(".css")) return "css";
   if (path.endsWith(".md")) return "markdown";
   return "plaintext";
-}
-
-export function buildNestedTree(flatTree: any[]): TreeNode[] {
-  const root: TreeNode[] = [];
-  const dirMap = new Map<string, TreeNode>();
-
-  const sorted = [...flatTree].sort((a, b) => a.path.localeCompare(b.path));
-
-  for (const item of sorted) {
-    const parts = item.path.split("/");
-    const name = parts[parts.length - 1];
-
-    if (item.type === "directory") {
-      const node: TreeNode = {
-        path: item.path,
-        type: "directory",
-        children: [],
-      };
-      dirMap.set(item.path, node);
-
-      const parentPath = parts.slice(0, -1).join("/");
-      if (parentPath && dirMap.has(parentPath)) {
-        dirMap.get(parentPath)!.children!.push(node);
-      } else {
-        root.push(node);
-      }
-    } else {
-      const node: TreeNode = {
-        path: item.path,
-        type: "file",
-        size: item.size || 0,
-      };
-
-      const parentPath = parts.slice(0, -1).join("/");
-      if (parentPath && dirMap.has(parentPath)) {
-        dirMap.get(parentPath)!.children!.push(node);
-      } else {
-        root.push(node);
-      }
-    }
-  }
-
-  return root;
 }

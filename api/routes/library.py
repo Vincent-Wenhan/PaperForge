@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from itertools import count
+from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from paperforge.storage.db import get_storage
+from paperforge.storage.workspace_files import windows_reserved
 
 router = APIRouter()
 MAX_PDF_SIZE = 25 * 1024 * 1024
@@ -33,36 +35,44 @@ async def list_papers() -> dict:
 
 
 @router.post("/upload")
-async def upload_paper(file: UploadFile) -> dict:
+def upload_paper(file: UploadFile) -> dict:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported")
-
-    payload = await file.read(MAX_PDF_SIZE + 1)
-    if not payload:
-        raise HTTPException(status_code=400, detail="PDF file is empty")
-    if len(payload) > MAX_PDF_SIZE:
-        raise HTTPException(status_code=413, detail="PDF file is too large")
-    if not payload.startswith(b"%PDF-"):
-        raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF")
-
+        raise HTTPException(400, "Only PDF files are supported")
+    header = file.file.read(5)
+    if not header:
+        raise HTTPException(400, "PDF file is empty")
+    if header != b"%PDF-":
+        raise HTTPException(400, "Uploaded file is not a valid PDF")
+    file.file.seek(0)
     storage = get_storage()
-    paper_id = _slugify(Path(file.filename).stem)
-    if storage.get_paper(paper_id):
-        suffix = 2
-        while storage.get_paper(f"{paper_id}_{suffix}"):
-            suffix += 1
-        paper_id = f"{paper_id}_{suffix}"
+    title = PureWindowsPath(file.filename).stem
+    slug = _slugify(title)[:100]
+    if windows_reserved(slug):
+        slug = "paper_" + slug
 
-    pdf_path = storage.library_dir / f"{paper_id}.pdf"
-    pdf_path.write_bytes(payload)
+    for index in count(1):
+        paper_id = slug if index == 1 else f"{slug}_{index}"
+        if storage.get_paper(paper_id):
+            continue
+        pdf_path = storage.library_dir / f"{paper_id}.pdf"
+        try:
+            output = pdf_path.open("xb")
+        except FileExistsError:
+            continue
+        break
 
-    paper = storage.upsert_paper(
-        paper_id=paper_id,
-        title=Path(file.filename).stem,
-        pdf_path=str(pdf_path),
-        status="uploaded",
-    )
-    return paper
+    try:
+        with output:
+            size = 0
+            while chunk := file.file.read(256 * 1024):
+                size += len(chunk)
+                if size > MAX_PDF_SIZE:
+                    raise HTTPException(413, "PDF file is too large")
+                output.write(chunk)
+        return storage.upsert_paper(paper_id, title, str(pdf_path), status="uploaded")
+    except BaseException:
+        pdf_path.unlink(missing_ok=True)
+        raise
 
 
 @router.get("/{paper_id}")

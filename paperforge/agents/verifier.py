@@ -17,6 +17,7 @@ from paperforge.observability.metrics import get_metrics
 from paperforge.sandbox.build_runner import BuildRunner
 from paperforge.schemas.verification import VerificationReport
 from paperforge.storage.db import Storage
+from paperforge.storage.workspace_files import MAX_FILE_SIZE, workspace_entries
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ async def verify_app(
     """Verify a generated Next.js app across five layers.
 
     L1 Workspace integrity (files, secrets, dangerous APIs)
-    L2 Static quality (TypeScript via tsc --noEmit, ESLint via next lint)
+    L2 Static quality (TypeScript via tsc --noEmit, ESLint via npm run lint)
     L3 Build (npm ci + next build, prefers Docker if available)
     L4 Runtime readiness is checked after the preview sandbox becomes ready.
     L5 Product acceptance is checked by the bounded browser smoke runner.
@@ -107,42 +108,24 @@ async def verify_app(
         build_errors.append("Missing app/page.tsx")
 
     # L3: Real build via unified BuildRunner.
-    build_result = None
-    try:
-        runner = BuildRunner(mode="docker")
-        build_result = await runner.run(app_path)
-    except Exception:
-        runner = BuildRunner(mode="local")
-        build_result = await runner.run(app_path)
-
-    if build_result.ok:
-        build_succeeded = True
-    else:
-        build_succeeded = False
+    runner = BuildRunner()
+    build_result = await runner.run(app_path)
+    build_succeeded = build_result.ok
     build_errors.extend(build_result.errors)
     build_warnings.extend(build_result.warnings)
 
     # L2: Static quality (only run if structure check passed)
-    if has_package_json:
-        tc_ok, tc_out, tc_err = await _exec(
-            ["npx", "--no-install", "tsc", "--noEmit"],
-            app_path,
-            TYPECHECK_TIMEOUT,
-        )
-        if not tc_ok:
-            for line in (tc_out + "\n" + tc_err).splitlines():
-                if line.strip():
-                    type_errors.append(line.strip())
-
-        lint_ok, lint_out, lint_err = await _exec(
-            ["npm", "run", "lint", "--silent"],
-            app_path,
-            LINT_TIMEOUT,
-        )
-        if not lint_ok:
-            for line in (lint_out + "\n" + lint_err).splitlines():
-                if line.strip():
-                    lint_errors.append(line.strip())
+    if build_result.install_succeeded:
+        for cmd, timeout, errors in (
+            (["npx", "--no-install", "tsc", "--noEmit"], TYPECHECK_TIMEOUT, type_errors),
+            (["npm", "run", "lint", "--silent"], LINT_TIMEOUT, lint_errors),
+        ):
+            result = await runner.command(app_path, cmd, timeout)
+            if not result.ok:
+                errors.extend(result.errors)
+    elif has_package_json:
+        type_errors.append("Dependencies unavailable for type checking")
+        lint_errors.append("Dependencies unavailable for linting")
 
     # L1b: PRD coverage
     prd: dict[str, Any] = {}
@@ -666,8 +649,11 @@ async def _exec_streaming(
     on_line: Any,
 ) -> tuple[bool, str]:
     """Run a command, streaming each line to ``on_line``."""
-    result = await run_command_stream(cmd, cwd, timeout_s=timeout, on_line=on_line)
-    return result.returncode == 0 and not result.timed_out, result.stdout
+    result = await BuildRunner().command(cwd, cmd, timeout, on_line=on_line)
+    output = result.stdout or "\n".join(result.errors)
+    if not result.stdout and output:
+        await on_line(output)
+    return result.ok, output
 
 
 async def _run_checks_streaming(
@@ -715,13 +701,10 @@ def collect_files(root: Path) -> list[tuple[str, str]]:
     if not root.exists():
         return files
 
-    skip_dirs = {"node_modules", ".next", ".git", "dist", "build", ".paperforge-check"}
     skip_exts = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot"}
 
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        if any(part in skip_dirs for part in path.parts):
+    for path in workspace_entries(root):
+        if not path.is_file() or path.stat().st_size > MAX_FILE_SIZE:
             continue
         if path.suffix.lower() in skip_exts:
             continue

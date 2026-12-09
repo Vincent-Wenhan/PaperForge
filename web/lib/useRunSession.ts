@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, SSEClient } from "./api";
 import { applyRunEvent } from "./run-events";
 import { useAppStore } from "./store";
@@ -10,9 +10,12 @@ export function useRunSession(runId: string | null | undefined) {
   const [error, setError] = useState<ApiError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
+  const sequence = useRef(0);
   const hydrate = useCallback(async () => {
     if (!runId) return 0;
+    const id = ++sequence.current;
     const state = await api.getRunState(runId);
+    if (id !== sequence.current) return 0;
     const pending = state.pending_approvals || state.approvals.filter((item) => item.status === "pending");
     useAppStore.setState({
       currentRun: state.run,
@@ -101,6 +104,7 @@ export function useRunSession(runId: string | null | undefined) {
     void connect();
     return () => {
       active = false;
+      sequence.current++;
       sse.disconnect();
       useAppStore.getState().setConnection("offline");
     };
