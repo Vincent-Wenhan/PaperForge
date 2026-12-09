@@ -18,61 +18,11 @@ class Sandbox:
         self.status: str = "pending"  # pending / running / stopped / error
 ```
 
-**容器配置**:
-```python
-CONTAINER_CONFIG = {
-    "image": "node:22-alpine",
-    "command": "sh -c 'npm run dev -- --port 3000 --hostname 0.0.0.0'",
-    "volumes": {
-        "{app_path}": {"bind": "/app", "mode": "rw"}
-    },
-    "working_dir": "/app",
-    "ports": {"3000/tcp": ("127.0.0.1", preview_port)},
-    "environment": [
-        "NODE_ENV=development",
-        "WATCHPACK_POLLING=true",  # Windows 文件监听
-    ],
-    "detach": True,
-    "auto_remove": False,  # 失败时保留容器看日志
-    "mem_limit": "1g",
-    "cpu_period": 100000,
-    "cpu_quota": 50000,  # 50% CPU
-}
-```
+默认情况下，每个生成应用只连接自己的 Docker 内部网络。应用挂载工作区，使用非特权用户运行，并设置内存、CPU 和进程数上限。依赖安装和生产构建由 BuildRunner 完成。
 
-**端口分配**:
-```python
-# paperforge/sandbox/docker_runner.py
+预览端口由 Docker 动态分配并绑定到宿主机的 127.0.0.1。内部网络上的开发服务器监听 3000。一个只读的 Node.js 转发容器负责将浏览器的 TCP 连接送到这个固定目标，支持 HTTP 与热更新 WebSocket。转发容器不挂载工作区。开启 `PREVIEW_ALLOW_NETWORK` 后，应用使用普通桥接网络并直接发布回环端口。
 
-import socket
-
-def find_free_port() -> int:
-    """找一个可用端口"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("", 0))
-        return s.getsockname()[1]
-
-async def start_sandbox(run_id: str, app_path: str) -> Sandbox:
-    port = find_free_port()
-    
-    config = deepcopy(CONTAINER_CONFIG)
-    config["ports"] = {"3000/tcp": port}
-    config["command"] = config["command"].format(port=3000)
-    
-    container = docker_client.containers.create(**config)
-    container.start()
-    
-    sandbox = Sandbox(
-        run_id=run_id,
-        app_path=app_path,
-        container_id=container.id,
-        preview_port=port,
-        status="running",
-    )
-    
-    storage.save_sandbox(sandbox)
-    return sandbox
-```
+服务把 Docker 实际分配的端口与应用容器 ID 写入 SQLite。停止预览时会清理容器与专属网络；旧记录仍可通过已有的容器 ID 停止。实现见 [DockerSandboxManager](../paperforge/sandbox/docker_runner.py)。
 
 ## 2. 容器生命周期
 

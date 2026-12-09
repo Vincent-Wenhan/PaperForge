@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import socket
+from contextlib import suppress
+from threading import Lock
 import time
 import uuid
 from pathlib import Path
@@ -27,13 +28,6 @@ from paperforge.config import get_config
 from paperforge.storage.db import Storage
 
 logger = logging.getLogger(__name__)
-
-
-def find_free_port() -> int:
-    """Find a free port on localhost."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("", 0))
-        return int(s.getsockname()[1])
 
 
 def docker_available() -> bool:
@@ -54,6 +48,8 @@ def docker_available() -> bool:
 class DockerSandboxManager:
     """Manages Docker-based sandboxes for generated Next.js apps."""
 
+    _start_lock = Lock()
+
     def __init__(self, storage: Storage) -> None:
         self.storage = storage
         self._client = None
@@ -64,15 +60,13 @@ class DockerSandboxManager:
                 self._client = None
 
     async def start(self, run_id: str, app_path: str | Path) -> dict[str, Any]:
-        """Start a new sandbox container.
+        return await asyncio.to_thread(self._start_serialized, run_id, app_path)
 
-        Args:
-            run_id: associated run ID
-            app_path: path to the generated Next.js app
+    def _start_serialized(self, run_id: str, app_path: str | Path) -> dict[str, Any]:
+        with self._start_lock:
+            return self._start(run_id, app_path)
 
-        Returns:
-            Sandbox dict with id, container_id, preview_port, etc.
-        """
+    def _start(self, run_id: str, app_path: str | Path) -> dict[str, Any]:
         app_path = Path(app_path).resolve()
         try:
             app_path.relative_to(self.storage.apps_dir.resolve())
@@ -94,145 +88,82 @@ class DockerSandboxManager:
             )
 
         sandbox_id = f"sandbox_{uuid.uuid4().hex[:8]}"
-        preview_port = find_free_port()
-
-        image = cfg.SANDBOX_IMAGE
-        mem_limit = cfg.SANDBOX_MEM_LIMIT
-        cpu_quota = cfg.SANDBOX_CPU_QUOTA
-        pids_limit = cfg.SANDBOX_PIDS_LIMIT
-        run_as_user = cfg.SANDBOX_RUN_AS_USER
-        # Generated apps ship with mock adapters; disable container network
-        # unless the operator explicitly opts into real API integration.
-        # Docker still exposes the preview port mapping.
-        use_network = bool(cfg.PREVIEW_ALLOW_NETWORK)
-
-        # Preview URL uses the configured preview origin, never the main app
-        # origin, so user-generated apps are kept isolated.
-        preview_url = (
-            f"{cfg.PREVIEW_ORIGIN.rstrip('/')}:{preview_port}"
-        )
-
-        sandbox_record = self.storage.save_sandbox(
-            sandbox_id=sandbox_id,
-            run_id=run_id,
-            app_path=str(app_path),
-            preview_port=preview_port,
-            preview_status="starting",
-            preview_url=preview_url,
-        )
-
-        # Check if Docker is available
-        if not docker_available():
-            logger.warning("Docker not available, sandbox will be in error state")
-            self.storage.update_sandbox(
-                sandbox_id,
-                status="error",
-                preview_status="degraded",
-                error="Docker is not available",
-            )
-            sandbox_record["status"] = "error"
-            sandbox_record["preview_status"] = "degraded"
-            sandbox_record["error"] = "Docker is not available"
-            return sandbox_record
-
+        self.storage.save_sandbox(sandbox_id, run_id, str(app_path), preview_status="starting")
+        name = f"paperforge-{sandbox_id}"
+        limits = {
+            "image": cfg.SANDBOX_IMAGE,
+            "user": cfg.SANDBOX_RUN_AS_USER,
+            "read_only": True,
+            "security_opt": ["no-new-privileges"],
+            "cap_drop": ["ALL"],
+            "detach": True,
+        }
+        # Have the daemon allocate and reserve the host port in one operation.
+        ports = {"3000/tcp": ("127.0.0.1", None)}
         try:
-            # Sandbox no longer runs install/build itself — that's the
-            # BuildRunner's job (called by the verifier). The sandbox
-            # assumes node_modules and .next/ are already present.
-            network = "bridge" if use_network else self._preview_network()
-            container = self._client.containers.create(
-                image=image,
-                command="sh -c 'npm run dev -- --port 3000 --hostname 0.0.0.0'",
-                volumes={str(app_path): {"bind": "/app", "mode": "rw"}},
-                working_dir="/app",
-                ports={"3000/tcp": ("127.0.0.1", preview_port)},
-                environment={
-                    "NODE_ENV": "development",
-                    "WATCHPACK_POLLING": "true",
-                    "HOME": "/tmp",
-                    "NEXT_TELEMETRY_DISABLED": "1",
-                },
-                detach=True,
-                mem_limit=mem_limit,
-                cpu_quota=cpu_quota,
-                pids_limit=pids_limit,
-                user=run_as_user,
-                name=f"paperforge-{sandbox_id}",
-                security_opt=["no-new-privileges"],
-                read_only=True,
-                tmpfs={"/tmp": "size=64m"},
-                network=network,
-                cap_drop=["ALL"],
+            if self._client is None:
+                raise RuntimeError("Docker is not available")
+            private = None
+            if not cfg.PREVIEW_ALLOW_NETWORK:
+                private = self._client.networks.create(name, driver="bridge", internal=True)
+            app = self._client.containers.run(
+                name=name, command=["npm", "run", "dev", "--", "--port", "3000", "--hostname", "0.0.0.0"],
+                volumes={str(app_path): {"bind": "/app", "mode": "rw"}}, working_dir="/app",
+                network=private.name if private else "bridge", ports=None if private else ports,
+                environment={"NODE_ENV": "development", "WATCHPACK_POLLING": "true",
+                             "HOME": "/tmp", "NEXT_TELEMETRY_DISABLED": "1"},
+                tmpfs={"/tmp": "size=64m"}, mem_limit=cfg.SANDBOX_MEM_LIMIT,
+                cpu_quota=cfg.SANDBOX_CPU_QUOTA, pids_limit=cfg.SANDBOX_PIDS_LIMIT, **limits,
             )
-
-            container.start()
-            container_id = container.id
-
+            endpoint = app
+            if private:
+                # Docker does not publish ports on internal-only networks. The relay
+                # has no workspace mount and forwards only to this app's fixed port.
+                script = Path(__file__).with_name("preview_relay.cjs").read_text(encoding="utf-8")
+                endpoint = self._client.containers.run(
+                    name=f"{name}-relay", command=["node", "-e", script, name],
+                    network="bridge", ports=ports, mem_limit="64m", pids_limit=32,
+                    cpu_quota=25000, **limits,
+                )
+                private.connect(endpoint)
+            endpoint.reload()
+            port = int(endpoint.ports["3000/tcp"][0]["HostPort"])
             self.storage.update_sandbox(
-                sandbox_id,
-                container_id=container_id,
-                status="running",
-                preview_status="starting",
+                sandbox_id, container_id=app.id, status="running", preview_port=port,
+                preview_url=f"{cfg.PREVIEW_ORIGIN.rstrip('/')}:{port}",
                 started_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
             )
+        except Exception as exc:
+            logger.warning("Failed to start sandbox %s: %s", sandbox_id, exc)
+            if self._client is not None:
+                try:
+                    self._remove_resources(sandbox_id)
+                except DockerException:
+                    logger.exception("Failed to clean up sandbox %s", sandbox_id)
+            self.storage.update_sandbox(sandbox_id, status="error", preview_status="degraded", error=str(exc))
+        return self.storage.get_sandbox(sandbox_id)
 
-            sandbox_record["container_id"] = container_id
-            sandbox_record["status"] = "running"
-
-            logger.info(
-                f"Started sandbox {sandbox_id} (container {container_id[:12]}, port {preview_port})"
-            )
-
-            return sandbox_record
-
-        except Exception as e:
-            logger.error(f"Failed to start sandbox {sandbox_id}: {e}")
-            self.storage.update_sandbox(sandbox_id, status="error")
-            self.storage.update_sandbox(
-                sandbox_id,
-                preview_status="degraded",
-                error=str(e),
-            )
-            sandbox_record["status"] = "error"
-            sandbox_record["preview_status"] = "degraded"
-            sandbox_record["error"] = str(e)
-            return sandbox_record
-
-    def _preview_network(self) -> str:
-        """An internal bridge allows local preview ports without external egress."""
-        name = "paperforge-preview-internal"
-        try:
-            network = self._client.networks.get(name)
-        except NotFound:
-            network = self._client.networks.create(name, driver="bridge", internal=True, check_duplicate=True)
-        if not network.attrs.get("Internal"):
-            raise RuntimeError("Preview network must be internal")
-        return network.name
+    def _remove_resources(self, sandbox_id: str, container_id: str | None = None) -> None:
+        name = f"paperforge-{sandbox_id}"
+        for identifier in (f"{name}-relay", container_id or name):
+            with suppress(NotFound):
+                self._client.containers.get(identifier).remove(force=True)
+        with suppress(NotFound):
+            self._client.networks.get(name).remove()
 
     async def stop(self, sandbox_id: str) -> dict[str, Any]:
-        """Stop a running sandbox."""
+        """Remove the sandbox, its relay and its private network."""
         sandbox = self.storage.get_sandbox(sandbox_id)
         if not sandbox:
             raise ValueError(f"Sandbox not found: {sandbox_id}")
-
-        if self._client and sandbox.get("container_id"):
-            try:
-                container = self._client.containers.get(sandbox["container_id"])
-                container.stop(timeout=10)
-                container.remove()
-            except NotFound:
-                logger.warning(f"Container not found: {sandbox['container_id']}")
-            except Exception as e:
-                logger.error(f"Error stopping container: {e}")
-
+        if self._client is not None:
+            await asyncio.to_thread(self._remove_resources, sandbox_id, sandbox.get("container_id"))
+        elif sandbox.get("container_id") and sandbox["status"] != "stopped":
+            raise RuntimeError("Docker is unavailable; cannot stop the running sandbox")
         self.storage.update_sandbox(
-            sandbox_id,
-            status="stopped",
-            preview_status="stopped",
-            preview_url=None,
+            sandbox_id, status="stopped", preview_status="stopped", preview_url=None,
             stopped_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
         )
-
         return {"sandbox_id": sandbox_id, "status": "stopped"}
 
     async def restart(self, sandbox_id: str) -> dict[str, Any]:
@@ -287,7 +218,7 @@ class DockerSandboxManager:
 
         try:
             async with httpx.AsyncClient(trust_env=False) as client:
-                resp = await client.get(f"http://localhost:{port}/", timeout=2.0)
+                resp = await client.get(f"http://127.0.0.1:{port}/", timeout=5.0)
                 return resp.status_code == 200
         except Exception:
             return False

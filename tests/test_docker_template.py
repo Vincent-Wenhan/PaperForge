@@ -25,9 +25,17 @@ async def test_template_build_and_preview(storage):
     sandbox = await manager.start(run["id"], workspace)
     try:
         assert sandbox["status"] == "running", sandbox["error"]
+        app = manager._client.containers.get(sandbox["container_id"])
+        networks = app.attrs["NetworkSettings"]["Networks"]
+        assert len(networks) == 1
+        assert manager._client.networks.get(next(iter(networks))).attrs["Internal"]
         assert await manager.wait_for_ready(sandbox["id"], timeout=120), await manager.get_logs(sandbox["id"])
     finally:
         await manager.stop(sandbox["id"])
+    names = [c.name for c in manager._client.containers.list(all=True)]
+    assert all(sandbox["id"] not in name for name in names)
+    assert not manager._client.networks.list(names=[f"paperforge-{sandbox['id']}"])
+
 
 @pytest.mark.asyncio
 async def test_sandbox_start_records_docker_downtime(storage, monkeypatch):
