@@ -41,6 +41,12 @@ def check_size(size: int) -> None:
         raise HTTPException(413, "File too large")
 
 
+def check_text(content: str) -> None:
+    if "\0" in content:
+        raise HTTPException(415, "Binary content cannot be edited as text")
+    check_size(len(content.encode("utf-8")))
+
+
 def existing_file(root: Path, path: str) -> Path:
     target = resolve_entry(root, path, editable=True)
     if not target.is_file():
@@ -51,7 +57,9 @@ def existing_file(root: Path, path: str) -> Path:
 
 def read_text(root: Path, path: str) -> str:
     try:
-        return existing_file(root, path).read_text(encoding="utf-8")
+        content = existing_file(root, path).read_text(encoding="utf-8")
+        check_text(content)
+        return content
     except UnicodeDecodeError as exc:
         raise HTTPException(415, "File is not UTF-8 text") from exc
 
@@ -76,7 +84,7 @@ def create_entry(root: Path, req: FileCreate, record: Callable = lambda: None):
     if req.type not in {"file", "directory"}:
         raise HTTPException(400, "Entry type must be file or directory")
     target = resolve_entry(root, req.path, editable=req.type == "file")
-    check_size(len(req.content.encode("utf-8")))
+    check_text(req.content)
     try:
         with _entry_edit(target) as rollback:
             if req.type == "directory":
@@ -140,7 +148,7 @@ def download_zip(root: Path, name: str) -> StreamingResponse:
     try:
         with ZipFile(archive, "w", ZIP_DEFLATED) as zipped:
             for path in workspace_entries(root):
-                if path.is_file() and path.suffix.lower() in EDITABLE_EXTS | ASSET_EXTS:
+                if path.is_dir() or path.suffix.lower() in EDITABLE_EXTS | ASSET_EXTS:
                     zipped.write(path, path.relative_to(root).as_posix())
         archive.seek(0)
         return StreamingResponse(

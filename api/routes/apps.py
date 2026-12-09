@@ -229,7 +229,10 @@ async def restore_revision(
             run_id=(storage.get_artifact(app_id) or {}).get("run_id"),
         )
 
-    restored = await asyncio.to_thread(mutate)
+    try:
+        restored = await asyncio.to_thread(mutate)
+    except (FileExistsError, NotADirectoryError) as exc:
+        raise HTTPException(409, "Restore would overwrite an untracked workspace entry") from exc
 
     artifact = storage.get_artifact(app_id)
     if artifact:
@@ -283,7 +286,7 @@ async def write_file(
     run_id: str | None = None,
 ) -> dict:
     app_path = _get_app_path(app_id, run_id)
-    files.check_size(len(req.content.encode("utf-8")))
+    files.check_text(req.content)
 
     storage = get_storage()
 

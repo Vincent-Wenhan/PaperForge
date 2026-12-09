@@ -33,6 +33,7 @@ def test_archive_assets_and_unicode_download(workspace):
     name = "图 #1.md"
     (root / name).write_text("paper", encoding="utf-8")
     (root / "cover.png").write_bytes(b"\x89PNG")
+    (root / "empty").mkdir()
     (root / "node_modules").mkdir()
     (root / "node_modules" / "skip.js").touch()
     download = client.get("/api/files/sandboxes/release_box/files/" + quote(name) + "/download")
@@ -41,7 +42,7 @@ def test_archive_assets_and_unicode_download(workspace):
     for prefix in [f"/api/apps/{app}", "/api/files/sandboxes/release_box"]:
         archive = client.get(prefix + "/download")
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
-            assert set(zipped.namelist()) == {name, "cover.png", "readme.md", "package.json"}
+            assert set(zipped.namelist()) == {name, "cover.png", "readme.md", "package.json", "empty/"}
 
 
 @pytest.mark.parametrize("damaged", ["missing", "corrupt"])
@@ -142,3 +143,34 @@ async def test_incremental_check_reports_real_typescript_error(storage, workspac
     report = await apps.run_incremental_checks(app, apps.CheckRequest(revision_id=revision["id"]))
     assert report["status"] == "failed"
     assert "TS2322" in report["checks"]["stdout"]
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_restore_file_over_nested_directory(storage, workspace, protected):
+    root, app, revision = workspace
+    replaced = root / "readme.md"
+    replaced.unlink()
+    child = replaced / "nested" / "child.txt"
+    child.parent.mkdir(parents=True)
+    child.write_text("later")
+    if protected:
+        (replaced / "logo.bin").write_bytes(b"\0\xff")
+    response = TestClient(create_app()).post(f"/api/apps/{app}/revisions/{revision}/restore")
+    if protected:
+        assert response.status_code == 409
+        assert child.read_text() == "later"
+        assert (replaced / "logo.bin").read_bytes() == b"\0\xff"
+    else:
+        assert response.status_code == 200
+        assert replaced.read_text() == "original"
+
+
+def test_editor_rejects_binary_text_without_changing_revision(storage, workspace):
+    root, app, revision = workspace
+    client = TestClient(create_app())
+    response = client.put(f"/api/apps/{app}/files/readme.md", json={
+        "content": "a\0b", "base_revision_id": revision,
+    })
+    assert response.status_code == 415
+    assert (root / "readme.md").read_text() == "original"
+    assert storage.head_workspace_revision(app) == revision

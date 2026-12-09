@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from paperforge.config import get_config
-from paperforge.storage.workspace_files import MAX_FILE_SIZE, workspace_entries, workspace_path
+from paperforge.storage.workspace_files import MAX_FILE_SIZE, blocked, linked, workspace_entries, workspace_path
 
 
 class SnapshotUnavailable(RuntimeError):
@@ -316,15 +316,30 @@ class Storage:
         base = Path(app_path).resolve()
         current = self._snapshot_workspace(base)
         targets = {key: workspace_path(base, key) for key in snapshot}
+        obsolete_dirs = []
         for key, target in targets.items():
             if target.is_file() and key not in current:
-                raise ValueError("An untracked file occupies a snapshot path")
+                raise FileExistsError("An untracked file occupies a snapshot path")
+            if target.is_dir():
+                # Preflight the entire replacement before unlinking anything.
+                # A binary asset or a protected subtree belongs to the user.
+                pending = [target]
+                while pending:
+                    directory = pending.pop()
+                    obsolete_dirs.append(directory)
+                    for child in directory.iterdir():
+                        if linked(child) or blocked(child.name):
+                            raise FileExistsError("A protected entry occupies a snapshot path")
+                        if child.is_dir():
+                            pending.append(child)
+                        elif child.relative_to(base).as_posix() not in current:
+                            raise FileExistsError("An untracked file occupies a snapshot path")
         for key in current.keys() - snapshot.keys():
             workspace_path(base, key).unlink()
+        for directory in reversed(obsolete_dirs):
+            directory.rmdir()
         for key, target in targets.items():
             if current.get(key) != snapshot[key]:
-                if target.is_dir():
-                    target.rmdir()  # Only replace an empty directory.
                 self.write_text_atomic(target, snapshot[key])
 
     def mutate_workspace(

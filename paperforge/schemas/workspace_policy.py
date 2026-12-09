@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from paperforge.storage.workspace_files import MAX_FILE_SIZE, workspace_path
+
 
 class SafeWorkspacePolicy:
     ALLOWED_ROOTS = {
@@ -59,6 +61,8 @@ class SafeWorkspacePolicy:
         return str(path)
 
     def validate_content(self, content: str) -> None:
+        if "\0" in content:
+            raise ValueError("Generated content must be text")
         if len(content.encode("utf-8")) > self.MAX_FILE_BYTES:
             raise ValueError("Generated file is too large")
 
@@ -97,8 +101,13 @@ def apply_workspace_patch(
         if relative in policy.PROTECTED_FILES:
             raise ValueError(f"Protected file: {relative}")
 
-        target = (workspace_root / relative).resolve()
-        target.relative_to(root_resolved)
+        target = workspace_path(root_resolved, relative)
+        if target.is_file():
+            if target.stat().st_size > MAX_FILE_SIZE:
+                raise ValueError("Cannot patch an unversioned file")
+            previous = target.read_text(encoding="utf-8")
+            if "\0" in previous:
+                raise ValueError("Cannot patch binary content")
 
         if item.operation == "delete":
             if target.exists():

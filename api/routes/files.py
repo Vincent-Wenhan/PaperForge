@@ -62,7 +62,7 @@ def read_file(sandbox_id: str, file_path: str) -> dict:
 
 @router.put("/sandboxes/{sandbox_id}/files/{file_path:path}")
 def write_file(sandbox_id: str, file_path: str, req: FileWrite) -> dict:
-    files.check_size(len(req.content.encode("utf-8")))
+    files.check_text(req.content)
     storage = get_storage()
     with _edit(sandbox_id) as (root, record):
         path = files.resolve_entry(root, file_path, editable=True)
