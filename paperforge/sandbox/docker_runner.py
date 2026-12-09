@@ -112,21 +112,14 @@ class DockerSandboxManager:
             f"{cfg.PREVIEW_ORIGIN.rstrip('/')}:{preview_port}"
         )
 
-        sandbox_record: dict[str, Any] = {
-            "id": sandbox_id,
-            "run_id": run_id,
-            "container_id": None,
-            "app_path": str(app_path),
-            "preview_port": preview_port,
-            "status": "pending",
-            "preview_status": "starting",
-            "preview_url": preview_url,
-            "error": None,
-            "environment": "docker",
-        }
-
-        # Save initial sandbox record
-        self.storage.save_sandbox(**sandbox_record)
+        sandbox_record = self.storage.save_sandbox(
+            sandbox_id=sandbox_id,
+            run_id=run_id,
+            app_path=str(app_path),
+            preview_port=preview_port,
+            preview_status="starting",
+            preview_url=preview_url,
+        )
 
         # Check if Docker is available
         if not docker_available():

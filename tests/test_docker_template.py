@@ -28,3 +28,17 @@ async def test_template_build_and_preview(storage):
         assert await manager.wait_for_ready(sandbox["id"], timeout=120), await manager.get_logs(sandbox["id"])
     finally:
         await manager.stop(sandbox["id"])
+
+@pytest.mark.asyncio
+async def test_sandbox_start_records_docker_downtime(storage, monkeypatch):
+    from api.routes.sandboxes import SandboxStart, start_sandbox
+
+    monkeypatch.setattr("paperforge.sandbox.docker_runner.docker_available", lambda: False)
+    workspace = storage.apps_dir / "offline-app"
+    workspace.mkdir()
+    run = storage.create_run("offline", "Offline preview")
+    artifact = storage.save_artifact(run["id"], "nextjs_app", {}, {"app_path": str(workspace)})
+    sandbox = await start_sandbox(SandboxStart(app_artifact_id=artifact), DockerSandboxManager(storage))
+    saved = storage.get_sandbox(sandbox["id"])
+    assert saved["run_id"] == run["id"]
+    assert saved["preview_status"] == sandbox["preview_status"] == "degraded"

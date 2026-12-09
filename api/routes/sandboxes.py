@@ -21,15 +21,17 @@ class SandboxStart(BaseModel):
     run_id: str | None = None
 
 
-def _resolve_app_path(req: SandboxStart) -> str:
+def _resolve_workspace(req: SandboxStart) -> tuple[str, str]:
     """Resolve an app artifact to a server-owned workspace path."""
     storage = get_storage()
+    run_id = req.run_id
     if req.app_artifact_id:
         artifact = storage.get_artifact(req.app_artifact_id)
         if not artifact or artifact.get("type") != "nextjs_app":
             raise HTTPException(status_code=404, detail="App artifact not found")
         if req.run_id and artifact.get("run_id") != req.run_id:
             raise HTTPException(status_code=403, detail="App artifact does not belong to this run")
+        run_id = artifact["run_id"]
         app_path = (artifact.get("metadata") or {}).get("app_path")
     else:
         app_path = req.app_path
@@ -61,7 +63,9 @@ def _resolve_app_path(req: SandboxStart) -> str:
         raise HTTPException(status_code=403, detail="App path is outside the server workspace") from exc
     if not path.exists() or not path.is_dir():
         raise HTTPException(status_code=404, detail="App directory not found")
-    return str(path)
+    if not run_id:
+        raise HTTPException(status_code=422, detail="Workspace is missing its run")
+    return run_id, str(path)
 
 
 @router.post("")
@@ -72,9 +76,9 @@ async def start_sandbox(
     """Start a new sandbox container."""
     if manager is None:
         raise HTTPException(status_code=503, detail="Docker sandbox is unavailable")
-    app_path = _resolve_app_path(req)
+    run_id, app_path = _resolve_workspace(req)
     try:
-        sandbox = await manager.start(run_id=req.run_id or "", app_path=app_path)
+        sandbox = await manager.start(run_id=run_id, app_path=app_path)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except FileNotFoundError as e:
